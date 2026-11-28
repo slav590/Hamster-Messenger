@@ -14,6 +14,7 @@ import {
   update,
   get,
   push,
+  remove,
   onValue,
   off
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
@@ -35,11 +36,13 @@ const db = getDatabase(app);
 let currentUser = null;
 let isRegisterMode = false;
 let allUsers = {};
+let userDmsCache = {};
 let savedRooms = [];
 let activeChat = null;
 let currentMessagesRef = null;
 let usersUnsubscribe = null;
 let dmsUnsubscribe = null;
+let battlesUnsubscribe = null;
 
 const authScreen = document.getElementById("auth-screen");
 const appScreen = document.getElementById("app-screen");
@@ -145,6 +148,7 @@ onAuthStateChanged(auth, async (user) => {
     loadSavedRooms();
     listenUsers();
     listenUserDms();
+    listenBattles();
 
     update(ref(db, `users/${user.uid}`), {
       uid: user.uid,
@@ -174,7 +178,13 @@ onAuthStateChanged(auth, async (user) => {
       dmsUnsubscribe();
       dmsUnsubscribe = null;
     }
+    if (battlesUnsubscribe) {
+      battlesUnsubscribe();
+      battlesUnsubscribe = null;
+    }
     activeChat = null;
+    userDmsCache = {};
+    resetBattleshipLocal();
     document.body.classList.remove("mobile-chat-open");
     appScreen.classList.add("hidden");
     authScreen.classList.remove("hidden");
@@ -222,7 +232,10 @@ document.querySelectorAll(".nav-tab").forEach((btn) => {
     document.getElementById("pane-dms").classList.toggle("hidden", target !== "dms");
     document.getElementById("pane-rooms").classList.toggle("hidden", target !== "rooms");
     document.getElementById("pane-other").classList.toggle("hidden", target !== "other");
-    if (target === "other") startFruitGame();
+    if (target === "other") {
+      startFruitGame();
+      updateBattleshipPeerSelect();
+    }
   });
 });
 
@@ -233,6 +246,7 @@ function listenUsers() {
     (snap) => {
       allUsers = snap.val() || {};
       renderUserSearch();
+      updateBattleshipPeerSelect();
     },
     (err) => {
       showDbWarning("Поиск по никам заблокирован правилами Firebase (users): " + err.message);
@@ -340,6 +354,9 @@ function listenUserDms() {
     ref(db, `userDms/${currentUser.uid}`),
     (snap) => {
       const data = snap.val() || {};
+      userDmsCache = data;
+      updateBattleshipPeerSelect();
+
       const dmList = document.getElementById("dm-list");
       dmList.innerHTML = "";
       const items = Object.values(data).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -365,7 +382,7 @@ function listenUserDms() {
             type: "dm",
             id: dm.dmId,
             title: dm.peerNick || "Собеседник",
-            subtitle: "Личный чат",
+            subtitle: "Личная чат",
             dbPath: `dms/${dm.dmId}/messages`
           });
         });
@@ -688,55 +705,523 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+/* =========================================================
+   МОРСКОЙ БОЙ С КОНТАКТАМИ (FIREBASE REALTIME DATABASE)
+   ========================================================= */
+
+const bsPeerSelect = document.getElementById("bs-peer-select");
+const bsChallengeBtn = document.getElementById("bs-challenge-btn");
+const bsInvitesWrap = document.getElementById("bs-invites-wrap");
+const bsInvitesList = document.getElementById("bs-invites-list");
+
+const bsLobbyView = document.getElementById("bs-lobby");
+const bsWaitingView = document.getElementById("bs-waiting");
+const bsSetupView = document.getElementById("bs-setup");
+const bsPlayView = document.getElementById("bs-play");
+
+const bsWaitingText = document.getElementById("bs-waiting-text");
+const bsCancelBtn = document.getElementById("bs-cancel-btn");
+const bsSetupGrid = document.getElementById("bs-setup-grid");
+const bsRandomBtn = document.getElementById("bs-random-btn");
+const bsReadyBtn = document.getElementById("bs-ready-btn");
+const bsTurnBanner = document.getElementById("bs-turn-banner");
+const bsEnemyGrid = document.getElementById("bs-enemy-grid");
+const bsOwnGrid = document.getElementById("bs-own-grid");
+const bsSurrenderBtn = document.getElementById("bs-surrender-btn");
+
+let currentBattleId = null;
+let currentBattleData = null;
+let localShips = [];
+
+function getMyNick() {
+  if (!currentUser) return "Хомяк";
+  return currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
 }
 
-const iconCanvas = document.createElement("canvas");
-iconCanvas.width = 512;
-iconCanvas.height = 512;
-const ictx = iconCanvas.getContext("2d");
-ictx.fillStyle = "#f97316";
-ictx.fillRect(0, 0, 512, 512);
-ictx.font = "300px sans-serif";
-ictx.textAlign = "center";
-ictx.textBaseline = "middle";
-ictx.fillText("🐹", 256, 275);
-const iconUrl = iconCanvas.toDataURL("image/png");
+function updateBattleshipPeerSelect() {
+  if (!bsPeerSelect) return;
+  const prevVal = bsPeerSelect.value;
+  const contacts = Object.values(userDmsCache || {});
+  bsPeerSelect.innerHTML = "";
 
-const appleIcon = document.createElement("link");
-appleIcon.rel = "apple-touch-icon";
-appleIcon.href = iconUrl;
-document.head.appendChild(appleIcon);
+  if (contacts.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Нет контактов в ЛС";
+    bsPeerSelect.appendChild(opt);
+    return;
+  }
 
-const manifest = {
-  name: "Hamster Messenger",
-  short_name: "Hamster",
-  start_url: "./",
-  display: "standalone",
-  background_color: "#fff7ed",
-  theme_color: "#f97316",
-  icons: [{ src: iconUrl, sizes: "512x512", type: "image/png" }]
-};
-const mLink = document.createElement("link");
-mLink.rel = "manifest";
-mLink.href = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: "application/json" }));
-document.head.appendChild(mLink);
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Выберите друга из ЛС...";
+  bsPeerSelect.appendChild(placeholder);
 
-let deferredPrompt = null;
-const installBtn = document.getElementById("install-pwa-btn");
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  deferredPrompt = e;
-  installBtn.classList.remove("hidden");
-});
-installBtn.addEventListener("click", async () => {
-  if (!deferredPrompt) return;
-  deferredPrompt.prompt();
-  await deferredPrompt.userChoice;
-  deferredPrompt = null;
-  installBtn.classList.add("hidden");
-});
+  contacts.forEach((dm) => {
+    if (!dm.peerUid || dm.peerUid === currentUser?.uid) return;
+    const opt = document.createElement("option");
+    opt.value = dm.peerUid;
+    opt.textContent = dm.peerNick || (allUsers[dm.peerUid]?.nick) || "Собеседник";
+    bsPeerSelect.appendChild(opt);
+  });
+
+  if (prevVal) bsPeerSelect.value = prevVal;
+}
+
+function generateRandomFleet() {
+  const sizes = [4, 3, 3, 2, 2, 2, 1, 1, 1, 1];
+  const board = Array.from({ length: 10 }, () => Array(10).fill(0));
+  const ships = [];
+
+  function canPlace(r, c, size, horiz) {
+    for (let i = 0; i < size; i++) {
+      const nr = horiz ? r : r + i;
+      const nc = horiz ? c + i : c;
+      if (nr < 0 || nr >= 10 || nc < 0 || nc >= 10) return false;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const ar = nr + dr;
+          const ac = nc + dc;
+          if (ar >= 0 && ar < 10 && ac >= 0 && ac < 10 && board[ar][ac] !== 0) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  for (const size of sizes) {
+    let placed = false;
+    let attempts = 0;
+    while (!placed && attempts < 500) {
+      attempts++;
+      const horiz = Math.random() < 0.5;
+      const r = Math.floor(Math.random() * 10);
+      const c = Math.floor(Math.random() * 10);
+      if (canPlace(r, c, size, horiz)) {
+        const cells = [];
+        for (let i = 0; i < size; i++) {
+          const nr = horiz ? r : r + i;
+          const nc = horiz ? c + i : c;
+          board[nr][nc] = 1;
+          cells.push(`${nr}_${nc}`);
+        }
+        ships.push(cells);
+        placed = true;
+      }
+    }
+  }
+  return ships;
+}
+
+function showBsView(viewName) {
+  if (!bsLobbyView) return;
+  bsLobbyView.classList.toggle("hidden", viewName !== "lobby");
+  bsWaitingView.classList.toggle("hidden", viewName !== "waiting");
+  bsSetupView.classList.toggle("hidden", viewName !== "setup");
+  bsPlayView.classList.toggle("hidden", viewName !== "play");
+}
+
+function resetBattleshipLocal() {
+  currentBattleId = null;
+  currentBattleData = null;
+  localShips = generateRandomFleet();
+  showBsView("lobby");
+}
+
+function renderSetupBoard() {
+  if (!bsSetupGrid) return;
+  bsSetupGrid.innerHTML = "";
+  const shipSet = new Set(localShips.flat());
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 10; c++) {
+      const key = `${r}_${c}`;
+      const cell = document.createElement("div");
+      cell.className = "bs-cell" + (shipSet.has(key) ? " ship" : "");
+      bsSetupGrid.appendChild(cell);
+    }
+  }
+}
+
+if (bsRandomBtn) {
+  bsRandomBtn.addEventListener("click", () => {
+    localShips = generateRandomFleet();
+    renderSetupBoard();
+  });
+}
+
+if (bsChallengeBtn) {
+  bsChallengeBtn.addEventListener("click", async () => {
+    if (!currentUser) return;
+    const peerUid = bsPeerSelect.value;
+    if (!peerUid) {
+      alert("Сначала выберите друга из списка!");
+      return;
+    }
+    const peerNick = bsPeerSelect.options[bsPeerSelect.selectedIndex]?.textContent || "Соперник";
+    const battleId = getDmId(currentUser.uid, peerUid);
+    const myNick = getMyNick();
+
+    try {
+      await set(ref(db, `battles/${battleId}`), {
+        id: battleId,
+        status: "pending",
+        challengerUid: currentUser.uid,
+        challengerNick: myNick,
+        targetUid: peerUid,
+        targetNick: peerNick,
+        players: {
+          [currentUser.uid]: { nick: myNick, ready: false },
+          [peerUid]: { nick: peerNick, ready: false }
+        },
+        createdAt: Date.now()
+      });
+
+      await push(ref(db, `dms/${battleId}/messages`), {
+        uid: currentUser.uid,
+        author: myNick,
+        text: `🚢 Бросил(а) вызов в «Морской бой»! Зайдите во вкладку «🎮 Другое», чтобы принять бой.`,
+        ts: Date.now()
+      });
+    } catch (err) {
+      showDbWarning("Не удалось отправить вызов (проверьте правила Firebase для battles): " + err.message);
+    }
+  });
+}
+
+if (bsCancelBtn) {
+  bsCancelBtn.addEventListener("click", async () => {
+    if (!currentBattleId) return;
+    try {
+      await remove(ref(db, `battles/${currentBattleId}`));
+    } catch (err) {
+      showDbWarning("Ошибка отмены вызова: " + err.message);
+    }
+  });
+}
+
+if (bsReadyBtn) {
+  bsReadyBtn.addEventListener("click", async () => {
+    if (!currentBattleId || !currentUser || !currentBattleData) return;
+    if (!localShips || localShips.length === 0) {
+      localShips = generateRandomFleet();
+    }
+    bsReadyBtn.disabled = true;
+    bsReadyBtn.textContent = "Ждём соперника...";
+
+    try {
+      const updates = {};
+      updates[`battles/${currentBattleId}/players/${currentUser.uid}/ready`] = true;
+      updates[`battles/${currentBattleId}/boards/${currentUser.uid}`] = {
+        ships: localShips,
+        shotsReceived: {}
+      };
+
+      const peerUid = currentBattleData.challengerUid === currentUser.uid
+        ? currentBattleData.targetUid
+        : currentBattleData.challengerUid;
+
+      const peerReady = Boolean(currentBattleData.players?.[peerUid]?.ready);
+      if (peerReady) {
+        updates[`battles/${currentBattleId}/status`] = "playing";
+        updates[`battles/${currentBattleId}/turn`] = currentBattleData.challengerUid;
+      }
+
+      await update(ref(db), updates);
+    } catch (err) {
+      showDbWarning("Ошибка сохранения флота: " + err.message);
+    } finally {
+      bsReadyBtn.disabled = false;
+      bsReadyBtn.textContent = "✅ Готов к бою";
+    }
+  });
+}
+
+if (bsSurrenderBtn) {
+  bsSurrenderBtn.addEventListener("click", async () => {
+    if (!currentBattleId) return;
+    try {
+      await remove(ref(db, `battles/${currentBattleId}`));
+    } catch (err) {
+      showDbWarning("Ошибка выхода из боя: " + err.message);
+    }
+  });
+}
+
+function listenBattles() {
+  if (battlesUnsubscribe) battlesUnsubscribe();
+  battlesUnsubscribe = onValue(
+    ref(db, "battles"),
+    (snap) => {
+      const allBattles = snap.val() || {};
+      const myUid = currentUser?.uid;
+      if (!myUid) return;
+
+      const incomingInvites = [];
+      let myActiveBattle = null;
+
+      Object.entries(allBattles).forEach(([bId, b]) => {
+        if (!b || typeof b !== "object") return;
+        const isParticipant = b.challengerUid === myUid || b.targetUid === myUid;
+        if (!isParticipant) return;
+
+        if (b.status === "pending" && b.targetUid === myUid) {
+          incomingInvites.push({ ...b, id: bId });
+        } else if (
+          (b.status === "pending" && b.challengerUid === myUid) ||
+          b.status === "placing" ||
+          b.status === "playing" ||
+          b.status === "finished"
+        ) {
+          if (!myActiveBattle || (b.createdAt || 0) > (myActiveBattle.createdAt || 0)) {
+            myActiveBattle = { ...b, id: bId };
+          }
+        }
+      });
+
+      renderIncomingInvites(incomingInvites);
+      syncActiveBattleUI(myActiveBattle);
+    },
+    (err) => {
+      showDbWarning("Нет доступа к ветке battles в Firebase Rules: " + err.message);
+    }
+  );
+}
+
+function renderIncomingInvites(invites) {
+  if (!bsInvitesWrap || !bsInvitesList) return;
+  bsInvitesList.innerHTML = "";
+  if (invites.length === 0) {
+    bsInvitesWrap.classList.add("hidden");
+    return;
+  }
+
+  bsInvitesWrap.classList.remove("hidden");
+  invites.forEach((inv) => {
+    const row = document.createElement("div");
+    row.className = "bs-invite-item";
+    row.innerHTML = `
+      <div class="bs-invite-name">⚔️ Вызов от <b>${escapeHtml(inv.challengerNick || "Друга")}</b></div>
+      <div class="bs-invite-actions">
+        <button type="button" class="bs-accept-btn">Принять</button>
+        <button type="button" class="bs-decline-btn">✕</button>
+      </div>
+    `;
+    row.querySelector(".bs-accept-btn").addEventListener("click", async () => {
+      try {
+        await update(ref(db, `battles/${inv.id}`), {
+          status: "placing"
+        });
+      } catch (err) {
+        showDbWarning("Не удалось принять вызов: " + err.message);
+      }
+    });
+    row.querySelector(".bs-decline-btn").addEventListener("click", async () => {
+      try {
+        await remove(ref(db, `battles/${inv.id}`));
+      } catch (err) {
+        showDbWarning("Не удалось отклонить вызов: " + err.message);
+      }
+    });
+    bsInvitesList.appendChild(row);
+  });
+}
+
+function syncActiveBattleUI(battle) {
+  if (!battle) {
+    if (currentBattleId !== null) {
+      resetBattleshipLocal();
+    }
+    return;
+  }
+
+  const isNewBattle = currentBattleId !== battle.id;
+  currentBattleId = battle.id;
+  currentBattleData = battle;
+  const myUid = currentUser.uid;
+  const peerUid = battle.challengerUid === myUid ? battle.targetUid : battle.challengerUid;
+  const peerNick = battle.players?.[peerUid]?.nick || "Соперник";
+
+  if (battle.status === "pending" && battle.challengerUid === myUid) {
+    showBsView("waiting");
+    bsWaitingText.textContent = `Ждём, пока ${peerNick} примет вызов...`;
+    return;
+  }
+
+  if (battle.status === "placing") {
+    showBsView("setup");
+    if (isNewBattle || !localShips || localShips.length === 0) {
+      localShips = generateRandomFleet();
+    }
+    renderSetupBoard();
+
+    const iAmReady = Boolean(battle.players?.[myUid]?.ready);
+    bsRandomBtn.disabled = iAmReady;
+    bsReadyBtn.disabled = iAmReady;
+    bsReadyBtn.textContent = iAmReady ? "⏳ Ждём соперника..." : "✅ Готов к бою";
+    return;
+  }
+
+  if (battle.status === "playing" || battle.status === "finished") {
+    showBsView("play");
+    renderPlayBoards(battle, myUid, peerUid, peerNick);
+  }
+}
+
+function getSunkCellsSet(ships, shotsReceived) {
+  const sunkSet = new Set();
+  if (!Array.isArray(ships)) return sunkSet;
+  for (const ship of ships) {
+    if (!Array.isArray(ship)) continue;
+    const allHit = ship.every((cellKey) => shotsReceived[cellKey] === "hit");
+    if (allHit) {
+      ship.forEach((cellKey) => sunkSet.add(cellKey));
+    }
+  }
+  return sunkSet;
+}
+
+function renderPlayBoards(battle, myUid, peerUid, peerNick) {
+  const myBoard = battle.boards?.[myUid] || { ships: [], shotsReceived: {} };
+  const enemyBoard = battle.boards?.[peerUid] || { ships: [], shotsReceived: {} };
+
+  const myShips = myBoard.ships || [];
+  const enemyShips = enemyBoard.ships || [];
+  const myShotsReceived = myBoard.shotsReceived || {};
+  const enemyShotsReceived = enemyBoard.shotsReceived || {};
+
+  const myShipSet = new Set(myShips.flat());
+  const enemyShipSet = new Set(enemyShips.flat());
+
+  const mySunkSet = getSunkCellsSet(myShips, myShotsReceived);
+  const enemySunkSet = getSunkCellsSet(enemyShips, enemyShotsReceived);
+
+  const isFinished = battle.status === "finished";
+  const isMyTurn = !isFinished && battle.turn === myUid;
+
+  bsTurnBanner.classList.remove("my-turn", "enemy-turn", "win");
+  if (isFinished) {
+    const iWon = battle.winnerUid === myUid;
+    bsTurnBanner.classList.add("win");
+    bsTurnBanner.textContent = iWon ? "🏆 Победа! Весь флот соперника потоплен!" : `💥 Поражение! Победил(а) ${peerNick}`;
+    bsSurrenderBtn.textContent = "В лобби";
+  } else if (isMyTurn) {
+    bsTurnBanner.classList.add("my-turn");
+    bsTurnBanner.textContent = "🎯 Ваш ход! Стреляйте по верхнему полю";
+    bsSurrenderBtn.textContent = "Сдаться / Выйти";
+  } else {
+    bsTurnBanner.classList.add("enemy-turn");
+    bsTurnBanner.textContent = `⏳ Ход соперника (${peerNick})...`;
+    bsSurrenderBtn.textContent = "Сдаться / Выйти";
+  }
+
+  bsEnemyGrid.innerHTML = "";
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 10; c++) {
+      const key = `${r}_${c}`;
+      const shot = enemyShotsReceived[key];
+      const cell = document.createElement("div");
+      cell.className = "bs-cell";
+
+      if (shot === "miss") {
+        cell.classList.add("miss");
+      } else if (shot === "hit") {
+        cell.classList.add("hit");
+        if (enemySunkSet.has(key)) cell.classList.add("sunk");
+      } else if (isFinished && enemyShipSet.has(key)) {
+        cell.classList.add("ship");
+      }
+
+      if (isMyTurn && !shot) {
+        cell.addEventListener("click", () => handleFireShot(battle, myUid, peerUid, key, enemyShips, enemyShotsReceived));
+      } else {
+        cell.classList.add("disabled");
+      }
+
+      bsEnemyGrid.appendChild(cell);
+    }
+  }
+
+  bsOwnGrid.innerHTML = "";
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 10; c++) {
+      const key = `${r}_${c}`;
+      const shot = myShotsReceived[key];
+      const cell = document.createElement("div");
+      cell.className = "bs-cell";
+
+      if (myShipSet.has(key)) {
+        cell.classList.add("ship");
+      }
+      if (shot === "miss") {
+        cell.classList.add("miss");
+      } else if (shot === "hit") {
+        cell.classList.add("hit");
+        if (mySunkSet.has(key)) cell.classList.add("sunk");
+      }
+
+      bsOwnGrid.appendChild(cell);
+    }
+  }
+}
+
+async function handleFireShot(battle, myUid, peerUid, cellKey, enemyShips, enemyShotsReceived) {
+  if (battle.status !== "playing" || battle.turn !== myUid) return;
+  if (enemyShotsReceived[cellKey]) return;
+
+  const enemyShipSet = new Set((enemyShips || []).flat());
+  const isHit = enemyShipSet.has(cellKey);
+  const resultType = isHit ? "hit" : "miss";
+
+  const updatedShots = { ...enemyShotsReceived, [cellKey]: resultType };
+
+  const updates = {};
+  updates[`battles/${battle.id}/boards/${peerUid}/shotsReceived/${cellKey}`] = resultType;
+
+  if (isHit) {
+    const hitShip = (enemyShips || []).find((ship) => Array.isArray(ship) && ship.includes(cellKey));
+    if (hitShip && hitShip.every((k) => updatedShots[k] === "hit")) {
+      for (const sk of hitShip) {
+        const [sr, sc] = sk.split("_").map(Number);
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const nr = sr + dr;
+            const nc = sc + dc;
+            if (nr >= 0 && nr < 10 && nc >= 0 && nc < 10) {
+              const nk = `${nr}_${nc}`;
+              if (!updatedShots[nk]) {
+                updatedShots[nk] = "miss";
+                updates[`battles/${battle.id}/boards/${peerUid}/shotsReceived/${nk}`] = "miss";
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const allEnemyCells = Array.from(enemyShipSet);
+    const allDestroyed = allEnemyCells.length > 0 && allEnemyCells.every((k) => updatedShots[k] === "hit");
+    if (allDestroyed) {
+      updates[`battles/${battle.id}/status`] = "finished";
+      updates[`battles/${battle.id}/winnerUid`] = myUid;
+    } else {
+      updates[`battles/${battle.id}/turn`] = myUid;
+    }
+  } else {
+    updates[`battles/${battle.id}/turn`] = peerUid;
+  }
+
+  try {
+    await update(ref(db), updates);
+  } catch (err) {
+    showDbWarning("Ошибка выстрела: " + err.message);
+  }
+}
+
+/* =========================================================
+   ФРУКТОВЫЙ СИНТЕЗ
+   ========================================================= */
 
 const canvas = document.getElementById("fruit-canvas");
 const ctx = canvas.getContext("2d");
