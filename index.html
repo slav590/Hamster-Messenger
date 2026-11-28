@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#f97316" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Hamster Messenger</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+
+  <div id="auth-screen">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="brand-logo">🐹</div>
+        <h1>Hamster Messenger</h1>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="tab-login">Вход</button>
+        <button type="button" class="auth-tab" id="tab-register">Регистрация</button>
+      </div>
+
+      <form id="auth-form">
+        <div class="form-group hidden" id="nick-group">
+          <label for="auth-nick">Никнейм</label>
+          <input type="text" id="auth-nick" placeholder="Например: РыжийХомяк" maxlength="24" />
+        </div>
+        <div class="form-group">
+          <label for="auth-email">Email</label>
+          <input type="email" id="auth-email" placeholder="you@example.com" required />
+        </div>
+        <div class="form-group">
+          <label for="auth-pass">Пароль</label>
+          <input type="password" id="auth-pass" placeholder="Минимум 6 символов" required />
+        </div>
+        <button type="submit" class="btn-primary" id="auth-submit">Войти</button>
+        <div class="error-msg" id="auth-error"></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-screen" class="hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="user-badge">
+          <div class="avatar" id="my-avatar" title="Нажмите, чтобы сменить фото">🐹</div>
+          <div class="user-meta">
+            <div class="user-name" id="my-name">Хомяк</div>
+            <div class="user-status">В сети</div>
+          </div>
+        </div>
+        <div class="header-btns">
+          <input type="file" id="avatar-file-input" accept="image/*" class="hidden" />
+          <button type="button" class="logout-btn hidden" id="install-pwa-btn" title="Установить ярлык">📲</button>
+          <button type="button" class="logout-btn" id="logout-btn">Выйти</button>
+        </div>
+      </div>
+
+      <div class="nav-tabs">
+        <button type="button" class="nav-tab active" data-tab="dms">💬 Личные</button>
+        <button type="button" class="nav-tab" data-tab="rooms">🔐 Комнаты</button>
+        <button type="button" class="nav-tab" data-tab="other">🎮 Другое</button>
+      </div>
+
+      <div class="tab-pane" id="pane-dms">
+        <div class="db-warning hidden" id="db-warning"></div>
+        <input type="text" id="user-search" placeholder="🔍 Поиск по нику..." />
+        <div id="search-results-wrap" class="hidden">
+          <div class="list-section-title">Найденные пользователи</div>
+          <div class="chat-list" id="search-results"></div>
+        </div>
+        <div class="list-section-title">Мои переписки</div>
+        <div class="chat-list" id="dm-list"></div>
+      </div>
+
+      <div class="tab-pane hidden" id="pane-rooms">
+        <div class="room-actions">
+          <button type="button" class="btn-primary" style="margin-top:0;padding:10px;font-size:13px;" id="open-create-room">➕ Создать</button>
+          <button type="button" class="btn-secondary" style="padding:10px;font-size:13px;" id="open-join-room">🔑 Войти</button>
+        </div>
+        <div class="list-section-title">Мои комнаты</div>
+        <div class="chat-list" id="room-list"></div>
+      </div>
+
+      <div class="tab-pane hidden" id="pane-other">
+        <div class="game-card">
+          <div class="game-top">
+            <span>🍉 Фруктовый синтез</span>
+            <span>Очки: <strong id="game-score">0</strong></span>
+          </div>
+          <div class="game-top" style="font-size:12px;color:var(--text-muted);">
+            <span>Следующий: <strong id="next-fruit-label">🫐</strong></span>
+            <button type="button" class="btn-secondary" style="padding:5px 10px;font-size:12px;" id="restart-game-btn">Заново</button>
+          </div>
+          <div class="game-canvas-wrap">
+            <canvas id="fruit-canvas" width="290" height="390"></canvas>
+          </div>
+          <div class="game-legend">
+            Нажимайте или водите пальцем, чтобы бросать плоды. Одинаковые плоды сливаются в более крупные!
+          </div>
+        </div>
+
+        <a href="https://donationalerts.com" target="_blank" rel="noopener noreferrer" class="donate-btn">
+          <span>☕</span>
+          <span>Поддержать сервер</span>
+        </a>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div class="empty-state" id="empty-chat">
+        <div class="empty-state-icon">🐹</div>
+        <h2>Выберите чат или комнату</h2>
+        <p style="margin-top:6px;font-size:14px;">Найдите собеседника по нику или откройте закрытую комнату с двумя ключами.</p>
+      </div>
+
+      <div class="chat-view hidden" id="active-chat">
+        <div class="chat-header">
+          <div class="chat-header-left">
+            <button type="button" class="back-btn" id="mobile-back-btn">←</button>
+            <div class="chat-title-wrap">
+              <div class="chat-title" id="chat-header-title">Чат</div>
+              <div class="chat-subtitle" id="chat-header-sub">Онлайн</div>
+            </div>
+          </div>
+          <div class="chat-header-actions" id="room-tools">
+            <button type="button" class="btn-secondary" style="padding:7px 10px;font-size:12px;" id="copy-room-btn">📋 Ключи</button>
+          </div>
+        </div>
+
+        <div class="messages-box" id="messages-box"></div>
+
+        <form class="chat-input-bar" id="message-form">
+          <input type="file" id="chat-image-input" accept="image/*" class="hidden" />
+          <button type="button" class="attach-btn" id="attach-img-btn" title="Отправить картинку">📎</button>
+          <input type="text" id="message-input" placeholder="Написать сообщение или Ctrl+V для фото..." autocomplete="off" />
+          <button type="submit" class="send-btn">➤</button>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <div class="modal-backdrop hidden" id="room-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="room-modal-title">Создать комнату</h3>
+        <button type="button" class="close-modal" id="close-room-modal">✕</button>
+      </div>
+      <form id="room-form">
+        <div class="form-group">
+          <label for="room-name-input">Название комнаты</label>
+          <input type="text" id="room-name-input" placeholder="Например: БункерХомяков" required />
+        </div>
+        <div class="form-group">
+          <label for="room-key1-input">Код-ключ №1</label>
+          <div class="key-row">
+            <input type="text" id="room-key1-input" placeholder="Первый секретный код" required />
+            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key1-input">🎲</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="room-key2-input">Код-ключ №2</label>
+          <div class="key-row">
+            <input type="text" id="room-key2-input" placeholder="Второй секретный код" required />
+            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key2-input">🎲</button>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary" id="room-modal-submit">Открыть комнату</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="lightbox-backdrop hidden" id="image-lightbox">
+    <img id="lightbox-img" src="" alt="Просмотр фото" />
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
