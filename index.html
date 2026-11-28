@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Hamster Messenger</title>
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=2" />
 </head>
 <body>
 
@@ -54,6 +54,7 @@
         </div>
         <div class="header-btns">
           <input type="file" id="avatar-file-input" accept="image/*" class="hidden" />
+          <button type="button" class="logout-btn" id="sound-toggle-btn" title="Звук уведомлений">🔔</button>
           <button type="button" class="logout-btn hidden" id="install-pwa-btn" title="Установить ярлык">📲</button>
           <button type="button" class="logout-btn" id="logout-btn">Выйти</button>
         </div>
@@ -133,6 +134,14 @@
 
         <div class="messages-box" id="messages-box"></div>
 
+        <div class="reply-preview hidden" id="reply-preview">
+          <div class="reply-preview-body">
+            <div class="reply-preview-author" id="reply-preview-author"></div>
+            <div class="reply-preview-text" id="reply-preview-text"></div>
+          </div>
+          <button type="button" class="reply-cancel-btn" id="reply-cancel-btn">✕</button>
+        </div>
+
         <form class="chat-input-bar" id="message-form">
           <input type="file" id="chat-image-input" accept="image/*" class="hidden" />
           <button type="button" class="attach-btn" id="attach-img-btn" title="Отправить картинку">📎</button>
@@ -177,6 +186,6 @@
     <img id="lightbox-img" src="" alt="Просмотр фото" />
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
