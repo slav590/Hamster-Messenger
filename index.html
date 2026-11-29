@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#f97316" />
   <title>Hamster Messenger</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
 
-  <!-- ЭКРАН АВТОРИЗАЦИИ -->
+  <!-- Экран входа / регистрации -->
   <div id="auth-screen">
     <div class="auth-card">
       <div class="brand">
@@ -24,28 +25,24 @@
       <form id="auth-form">
         <div id="nick-group" class="form-group hidden">
           <label for="auth-nick">Никнейм</label>
-          <input type="text" id="auth-nick" placeholder="Например: Хомяк_Супер" autocomplete="nickname" />
+          <input type="text" id="auth-nick" placeholder="Например, Хомяк" autocomplete="nickname" />
         </div>
-
         <div class="form-group">
           <label for="auth-email">Email</label>
           <input type="email" id="auth-email" placeholder="you@example.com" required autocomplete="email" />
         </div>
-
         <div class="form-group">
           <label for="auth-pass">Пароль</label>
           <input type="password" id="auth-pass" placeholder="Минимум 6 символов" required autocomplete="current-password" />
         </div>
-
         <button type="submit" id="auth-submit" class="btn-primary">Войти</button>
         <div id="auth-error" class="error-msg"></div>
       </form>
     </div>
   </div>
 
-  <!-- ОСНОВНОЙ ЭКРАН МЕССЕНДЖЕРА -->
+  <!-- Основной интерфейс -->
   <div id="app-screen" class="hidden">
-    <!-- БОКОВАЯ ПАНЕЛЬ -->
     <aside class="sidebar">
       <div class="sidebar-header">
         <div class="user-badge">
@@ -57,34 +54,32 @@
           </div>
         </div>
         <div class="header-btns">
-          <button type="button" id="notif-btn" class="logout-btn" title="Уведомления">🔔</button>
-          <button type="button" id="install-btn" class="logout-btn hidden" title="Установить приложение">📲</button>
+          <button type="button" id="notify-btn" class="logout-btn" title="Уведомления">🔔</button>
+          <button type="button" id="install-pwa-btn" class="logout-btn hidden" title="Установить приложение">📲</button>
           <button type="button" id="logout-btn" class="logout-btn">Выйти</button>
         </div>
       </div>
 
-      <div id="db-warning" class="db-warning hidden" style="margin:8px 12px 0;"></div>
+      <div id="db-warning" class="db-warning hidden" style="margin: 8px 8px 0;"></div>
 
-      <nav class="nav-tabs">
+      <div class="nav-tabs">
         <button type="button" class="nav-tab active" data-tab="dms">💬 Личные</button>
         <button type="button" class="nav-tab" data-tab="rooms">🔐 Комнаты</button>
         <button type="button" class="nav-tab" data-tab="other">🎮 Другое</button>
-      </nav>
+      </div>
 
-      <!-- ВКЛАДКА: ЛИЧНЫЕ СООБЩЕНИЯ -->
+      <!-- Вкладка: Личные сообщения -->
       <div id="pane-dms" class="tab-pane">
-        <input type="text" id="user-search" placeholder="🔍 Поиск пользователя по нику..." autocomplete="off" />
-
+        <input type="search" id="user-search" placeholder="🔍 Поиск пользователя по нику..." />
         <div id="search-results-wrap" class="hidden">
           <div class="list-section-title">Найденные пользователи</div>
           <div id="search-results" class="chat-list" style="margin-top:6px;"></div>
         </div>
-
         <div class="list-section-title">Мои переписки</div>
         <div id="dm-list" class="chat-list"></div>
       </div>
 
-      <!-- ВКЛАДКА: КОМНАТЫ С ДВУМЯ КЛЮЧАМИ -->
+      <!-- Вкладка: Закрытые комнаты -->
       <div id="pane-rooms" class="tab-pane hidden">
         <div class="room-actions">
           <button type="button" id="open-create-room" class="btn-secondary">➕ Создать</button>
@@ -94,89 +89,87 @@
         <div id="room-list" class="chat-list"></div>
       </div>
 
-      <!-- ВКЛАДКА: ИГРЫ И ДОНАТ -->
+      <!-- Вкладка: Другое (Мини-игры) -->
       <div id="pane-other" class="tab-pane hidden">
-        <!-- МОРСКОЙ БОЙ -->
-        <div class="game-card">
+
+        <!-- Морской бой с контактом -->
+        <div class="game-card" id="battleship-card">
           <div class="game-top">
             <span>🚢 Морской бой</span>
-            <button type="button" id="bs-leave-btn" class="btn-secondary hidden" style="padding:4px 10px;font-size:12px;">Выйти</button>
+            <button type="button" id="bs-leave-btn" class="btn-secondary hidden" style="padding:5px 10px;font-size:12px;">Выйти</button>
           </div>
 
-          <!-- Лобби -->
-          <div id="bs-lobby" class="bs-section">
+          <!-- Состояние 1: Лобби (вызов контакта и входящие вызовы) -->
+          <div id="bs-lobby" style="width:100%;display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;gap:6px;">
-              <select id="bs-peer-select" class="bs-select">
+              <select id="bs-peer-select" style="flex:1;padding:9px 10px;border-radius:12px;border:1.5px solid var(--border);background:#fff;color:var(--text-main);font-size:13px;outline:none;">
                 <option value="">Выберите контакт...</option>
               </select>
-              <button type="button" id="bs-challenge-btn" class="btn-primary" style="width:auto;margin:0;padding:8px 14px;font-size:13px;">Вызов</button>
+              <button type="button" id="bs-challenge-btn" class="btn-secondary" style="background:var(--accent);color:#fff;padding:9px 12px;font-size:13px;white-space:nowrap;">Вызов</button>
             </div>
-            <div id="bs-invites-list" class="bs-invites-list"></div>
-            <div class="game-legend">Бросьте вызов другу из личных переписок. Игра начнётся, как только он примет приглашение!</div>
+            <div id="bs-invites-list" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
 
-          <!-- Ожидание -->
-          <div id="bs-waiting" class="bs-section hidden" style="text-align:center;">
-            <div id="bs-waiting-text" style="font-size:13px;font-weight:600;color:var(--text-muted);">Ожидание ответа соперника...</div>
-            <button type="button" id="bs-cancel-btn" class="btn-secondary" style="font-size:13px;">Отменить вызов</button>
+          <!-- Состояние 2: Ожидание принятия вызова -->
+          <div id="bs-waiting" class="hidden" style="width:100%;text-align:center;padding:8px 0;">
+            <div id="bs-waiting-text" style="font-size:13px;color:var(--text-muted);margin-bottom:8px;">Ожидание ответа соперника...</div>
+            <button type="button" id="bs-cancel-btn" class="btn-secondary" style="font-size:12px;padding:7px 12px;">Отменить вызов</button>
           </div>
 
-          <!-- Расстановка флота -->
-          <div id="bs-setup" class="bs-section hidden">
-            <div id="bs-setup-hint" class="bs-board-label">Расставьте флот (1×4, 2×3, 3×2, 4×1)</div>
-            <div id="bs-setup-grid" class="bs-grid"></div>
-            <div class="bs-actions-row">
-              <button type="button" id="bs-random-btn" class="btn-secondary">🎲 Случайно</button>
-              <button type="button" id="bs-ready-btn" class="btn-primary" style="margin:0;padding:9px;">✅ Готов</button>
+          <!-- Состояние 3: Расстановка кораблей -->
+          <div id="bs-setup" class="hidden" style="width:100%;display:flex;flex-direction:column;align-items:center;gap:8px;">
+            <div id="bs-setup-status" style="font-size:12px;color:var(--text-muted);text-align:center;">Расставьте флот (1×4, 2×3, 3×2, 4×1)</div>
+            <div id="bs-setup-grid" style="display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:250px;height:250px;background:var(--border);padding:2px;border-radius:10px;"></div>
+            <div style="display:flex;gap:6px;width:100%;">
+              <button type="button" id="bs-random-btn" class="btn-secondary" style="flex:1;font-size:12px;padding:8px;">🎲 Случайно</button>
+              <button type="button" id="bs-ready-btn" class="btn-secondary" style="flex:1;background:var(--accent);color:#fff;font-size:12px;padding:8px;">✅ Готов</button>
             </div>
           </div>
 
-          <!-- Активный бой -->
-          <div id="bs-play" class="bs-section hidden">
-            <div id="bs-turn-banner" class="bs-turn-banner">Ваш ход</div>
-            <div class="bs-board-label">Поле соперника (жмите, чтобы стрелять):</div>
-            <div id="bs-enemy-grid" class="bs-grid enemy"></div>
-            <div class="bs-board-label" style="margin-top:4px;">Ваш флот:</div>
-            <div id="bs-own-grid" class="bs-grid bs-grid-small"></div>
+          <!-- Состояние 4: Игровой процесс (два поля) -->
+          <div id="bs-play" class="hidden" style="width:100%;display:flex;flex-direction:column;align-items:center;gap:8px;">
+            <div id="bs-turn-banner" style="width:100%;text-align:center;padding:6px 10px;border-radius:10px;background:var(--bg-soft);font-weight:700;font-size:13px;color:var(--accent-dark);">Ваш ход</div>
+            <div style="font-size:11px;font-weight:700;color:var(--text-muted);align-self:flex-start;">Поле соперника (жмите, чтобы стрелять):</div>
+            <div id="bs-enemy-grid" style="display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:250px;height:250px;background:var(--border);padding:2px;border-radius:10px;"></div>
+            <div style="font-size:11px;font-weight:700;color:var(--text-muted);align-self:flex-start;margin-top:2px;">Ваш флот:</div>
+            <div id="bs-own-grid" style="display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:200px;height:200px;background:var(--border);padding:2px;border-radius:10px;"></div>
           </div>
+
+          <div class="game-legend">Бросьте вызов другу из личных переписок. Игра начнётся, как только он примет приглашение!</div>
         </div>
 
-        <!-- ФРУКТОВЫЙ СИНТЕЗ -->
+        <!-- Фруктовый синтез -->
         <div class="game-card">
           <div class="game-top">
             <span>🍉 Фруктовый синтез</span>
-            <span>Очки: <b id="game-score">0</b></span>
+            <span>Очки: <strong id="game-score">0</strong></span>
           </div>
-          <div style="width:100%;display:flex;align-items:center;justify-content:space-between;font-size:13px;">
-            <span>Следующий: <b id="next-fruit-label">🫐</b></span>
-            <button type="button" id="restart-game-btn" class="btn-secondary" style="padding:5px 10px;font-size:12px;">Заново</button>
+          <div style="width:100%;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--text-muted);">
+            <span>Следующий: <strong id="next-fruit-label" style="font-size:18px;">🫐</strong></span>
+            <button type="button" id="restart-game-btn" class="btn-secondary" style="padding:6px 12px;font-size:12px;">Заново</button>
           </div>
           <div class="game-canvas-wrap">
             <canvas id="fruit-canvas" width="290" height="360"></canvas>
           </div>
-          <div class="game-legend">
-            Нажимайте или водите пальцем, чтобы бросать плоды. Одинаковые плоды сливаются в более крупные!
-          </div>
+          <div class="game-legend">Нажимайте или водите пальцем, чтобы бросать плоды. Одинаковые плоды сливаются в более крупные!</div>
         </div>
 
-        <a href="https://pay.cloudtips.ru/p/968e2845" target="_blank" rel="noopener" class="donate-btn">
+        <a href="https://www.donationalerts.com/r/hamstermessenger" target="_blank" rel="noopener noreferrer" class="donate-btn">
           ☕ Поддержать сервер
         </a>
       </div>
     </aside>
 
-    <!-- ОБЛАСТЬ ДИАЛОГА -->
+    <!-- Область активного чата -->
     <main class="main-area">
       <div id="empty-chat" class="empty-state">
         <div class="empty-state-icon">🐹</div>
         <h2>Выберите чат или комнату</h2>
-        <p style="margin-top:6px;max-width:340px;font-size:14px;">
-          Найдите собеседника по нику или откройте закрытую комнату с двумя ключами.
-        </p>
+        <p style="margin-top:6px;max-width:340px;">Найдите собеседника по нику или откройте закрытую комнату с двумя ключами.</p>
       </div>
 
       <div id="active-chat" class="chat-view hidden">
-        <header class="chat-header">
+        <div class="chat-header">
           <div class="chat-header-left">
             <button type="button" id="mobile-back-btn" class="back-btn">←</button>
             <div class="chat-title-wrap">
@@ -187,31 +180,30 @@
           <div id="room-tools" class="chat-header-actions hidden">
             <button type="button" id="copy-room-btn" class="btn-secondary" style="padding:7px 10px;font-size:12px;">📋 Ключи</button>
           </div>
-        </header>
+        </div>
 
         <div id="messages-box" class="messages-box"></div>
 
-        <!-- ПАНЕЛЬ ВЫБОРА СТИКЕРОВ -->
-        <div id="sticker-picker" class="sticker-picker hidden">
-          <div class="sticker-picker-header">
-            <span>🐾 Стикеры</span>
-            <button type="button" id="close-sticker-picker" class="close-modal" style="width:26px;height:26px;font-size:12px;">✕</button>
+        <!-- Превью ответа на сообщение -->
+        <div id="reply-preview" class="reply-preview hidden">
+          <div class="reply-preview-body">
+            <div id="reply-preview-author" class="reply-preview-author"></div>
+            <div id="reply-preview-text" class="reply-preview-text"></div>
           </div>
-          <div id="sticker-grid" class="sticker-grid"></div>
+          <button type="button" id="reply-cancel-btn" class="reply-cancel-btn" title="Отменить ответ">✕</button>
         </div>
 
         <form id="message-form" class="chat-input-bar">
-          <button type="button" id="attach-img-btn" class="attach-btn" title="Прикрепить изображение">📎</button>
           <input type="file" id="chat-image-input" accept="image/*" class="hidden" />
-          <button type="button" id="sticker-btn" class="attach-btn" title="Стикеры">🐾</button>
-          <textarea id="message-input" rows="1" placeholder="Напишите сообщение..."></textarea>
+          <button type="button" id="attach-img-btn" class="attach-btn" title="Прикрепить фото">📎</button>
+          <input type="text" id="message-input" placeholder="Написать сообщение..." autocomplete="off" />
           <button type="submit" class="send-btn">➤</button>
         </form>
       </div>
     </main>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО КОМНАТЫ -->
+  <!-- Модальное окно создания/входа в комнату -->
   <div id="room-modal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
@@ -221,20 +213,20 @@
       <form id="room-form">
         <div class="form-group">
           <label for="room-name-input">Название комнаты</label>
-          <input type="text" id="room-name-input" placeholder="Например: Секретный штаб" required />
+          <input type="text" id="room-name-input" placeholder="Секретный штаб" required />
         </div>
         <div class="form-group">
           <label for="room-key1-input">Код-ключ №1</label>
           <div class="key-row">
-            <input type="text" id="room-key1-input" placeholder="Первый ключ" required />
-            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key1-input" title="Сгенерировать">🎲</button>
+            <input type="text" id="room-key1-input" placeholder="Например, alpha77" required />
+            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key1-input">🎲</button>
           </div>
         </div>
         <div class="form-group">
           <label for="room-key2-input">Код-ключ №2</label>
           <div class="key-row">
-            <input type="text" id="room-key2-input" placeholder="Второй ключ" required />
-            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key2-input" title="Сгенерировать">🎲</button>
+            <input type="text" id="room-key2-input" placeholder="Например, omega99" required />
+            <button type="button" class="btn-secondary gen-key-btn" data-target="room-key2-input">🎲</button>
           </div>
         </div>
         <button type="submit" id="room-modal-submit" class="btn-primary">Открыть комнату</button>
@@ -242,11 +234,11 @@
     </div>
   </div>
 
-  <!-- ПРОСМОТР ИЗОБРАЖЕНИЯ НА ВЕСЬ ЭКРАН -->
+  <!-- Лайтбокс для просмотра фото -->
   <div id="image-lightbox" class="lightbox-backdrop hidden">
     <img id="lightbox-img" src="" alt="Просмотр фото" />
   </div>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
