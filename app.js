@@ -65,7 +65,10 @@ async function fetchStickersFromGitHub(forceRefresh = false) {
     const response = await fetch(GITHUB_STICKERS_URL, {
       headers: { "Accept": "application/vnd.github.v3+json" }
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    if (!response.ok) {
+      throw new Error(`GitHub API HTTP ${response.status}`);
+    }
 
     const files = await response.json();
     if (Array.isArray(files)) {
@@ -83,7 +86,7 @@ async function fetchStickersFromGitHub(forceRefresh = false) {
       }
     }
   } catch (err) {
-    console.warn("Не удалось загрузить стикеры через GitHub API:", err);
+    console.warn("Не удалось загрузить стикеры через GitHub API, используется резервный список:", err);
   }
   renderStickerPicker();
   return loadedStickers;
@@ -94,23 +97,42 @@ let currentUser = null;
 let currentProfile = null;
 let usersMap = {};
 let userDmsMap = {};
-let roomsMap = {};
 let userRoomsMap = {};
-let activeChat = null; // { type: 'dm' | 'room', id: string, peerUid?: string, title: string }
+let activeChat = null; // { type: 'dm' | 'room', id: string, peerUid?: string, title: string, key1?: string, key2?: string }
 let activeMessagesRef = null;
 let activeBattleId = null;
 let battlesMap = {};
 let localSetupShips = [];
-let soundEnabled = true;
+let isRegisterMode = false;
+let roomModalMode = "create"; // 'create' | 'join'
+let lastSeenMsgTimestamp = Date.now();
+let notificationsMuted = false;
 
-// ==================== HELPERS ====================
+// ==================== DOM HELPERS ====================
+const $ = (id) => document.getElementById(id);
+
 function escapeHtml(str) {
-  if (str == null) return "";
+  if (!str) return "";
   return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function getUserDisplayName(userObj, fallback = "Хомяк") {
+  if (!userObj) return fallback;
+  return userObj.nick || userObj.nickname || userObj.username || userObj.displayName || (userObj.email ? userObj.email.split("@")[0] : fallback);
+}
+
+function renderAvatarHtml(userObj, fallbackText = "🐹", isSidebarAvatar = false) {
+  const avatarUrl = userObj?.avatar || userObj?.photoURL;
+  if (avatarUrl) {
+    return `<img src="${escapeHtml(avatarUrl)}" alt="avatar" />`;
+  }
+  if (isSidebarAvatar && !userObj) return "🐹";
+  const name = typeof userObj === "string" ? userObj : getUserDisplayName(userObj, fallbackText);
+  return escapeHtml((name || fallbackText)[0].toUpperCase());
 }
 
 function getDmId(uid1, uid2) {
@@ -119,70 +141,105 @@ function getDmId(uid1, uid2) {
 
 function formatTime(ts) {
   if (!ts) return "";
-  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const d = new Date(ts);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function getUserDisplayName(u) {
-  if (!u) return "Без имени";
-  return u.nick || u.nickname || u.username || u.name || u.displayName || (u.email ? u.email.split("@")[0] : "Хомяк");
-}
-
-function randomKey(len = 6) {
+function generateRandomKey(length = 8) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let res = "";
-  for (let i = 0; i < len; i++) res += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < length; i++) {
+    res += chars[Math.floor(Math.random() * chars.length)];
+  }
   return res;
 }
 
-function findBtnByText(root, textPart) {
-  return Array.from(root.querySelectorAll("button")).find(b => b.textContent.includes(textPart));
+function compressImageToDataUrl(file, maxSize = 900, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width > height) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          } else {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }
 
-// ==================== DOM MAPPING (BY ACTUAL STRUCTURE) ====================
-const authScreen = document.getElementById("auth-screen");
-const appScreen = document.getElementById("app-screen");
+function playNotificationBeep() {
+  if (notificationsMuted) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(680, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(920, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+  } catch (_) {}
+}
 
-// Auth elements
-const authCard = authScreen?.querySelector(".auth-card");
-const authTabs = authCard ? Array.from(authCard.querySelectorAll(".auth-tab")) : [];
-const authInputs = authCard ? Array.from(authCard.querySelectorAll("input")) : [];
-// В index.html поля: [0] Никнейм, [1] Email, [2] Пароль
-const nickGroup = authInputs[0]?.closest(".form-group");
-const nickInput = authInputs[0];
-const emailInput = authInputs[1];
-const passInput = authInputs[2];
-const authSubmitBtn = authCard?.querySelector(".btn-primary");
-const authErrorEl = authCard?.querySelector(".error-msg");
-let isRegisterMode = false;
+// ==================== AUTH & PROFILE ====================
+const authScreen = $("auth-screen");
+const appScreen = $("app-screen");
+const authForm = $("auth-form");
+const authError = $("auth-error");
+const tabLogin = $("tab-login");
+const tabRegister = $("tab-register");
+const nickGroup = $("nick-group");
+const authSubmit = $("auth-submit");
 
 function setAuthMode(register) {
   isRegisterMode = register;
-  authTabs.forEach((t, idx) => t.classList.toggle("active", register ? idx === 1 : idx === 0));
-  if (nickGroup) nickGroup.classList.toggle("hidden", !register);
-  if (authSubmitBtn) authSubmitBtn.textContent = register ? "Зарегистрироваться" : "Войти";
-  if (authErrorEl) authErrorEl.textContent = "";
+  tabLogin?.classList.toggle("active", !register);
+  tabRegister?.classList.toggle("active", register);
+  nickGroup?.classList.toggle("hidden", !register);
+  if (authSubmit) authSubmit.textContent = register ? "Зарегистрироваться" : "Войти";
+  if (authError) authError.textContent = "";
 }
 
-setAuthMode(false);
-authTabs[0]?.addEventListener("click", () => setAuthMode(false));
-authTabs[1]?.addEventListener("click", () => setAuthMode(true));
+tabLogin?.addEventListener("click", () => setAuthMode(false));
+tabRegister?.addEventListener("click", () => setAuthMode(true));
 
-async function handleAuthSubmit(e) {
-  if (e) e.preventDefault();
-  const email = (emailInput?.value || "").trim();
-  const password = passInput?.value || "";
-  const nick = (nickInput?.value || "").trim();
+authForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = $("auth-email")?.value.trim();
+  const password = $("auth-pass")?.value;
+  const nick = $("auth-nick")?.value.trim();
 
-  if (!email || !password) {
-    if (authErrorEl) authErrorEl.textContent = "Введите Email и пароль";
-    return;
-  }
+  if (authError) authError.textContent = "";
+  if (authSubmit) authSubmit.disabled = true;
 
   try {
-    if (authErrorEl) authErrorEl.textContent = "";
     if (isRegisterMode) {
       if (!nick) {
-        if (authErrorEl) authErrorEl.textContent = "Введите никнейм";
+        if (authError) authError.textContent = "Введите никнейм";
         return;
       }
       const cred = await createUserWithEmailAndPassword(auth, email, password);
@@ -190,7 +247,6 @@ async function handleAuthSubmit(e) {
       await set(ref(db, `users/${cred.user.uid}`), {
         uid: cred.user.uid,
         nick,
-        nickname: nick,
         email,
         online: true,
         createdAt: Date.now()
@@ -199,276 +255,154 @@ async function handleAuthSubmit(e) {
       await signInWithEmailAndPassword(auth, email, password);
     }
   } catch (err) {
-    if (authErrorEl) authErrorEl.textContent = "Ошибка: " + err.message;
+    if (authError) authError.textContent = "Ошибка: " + err.message;
+  } finally {
+    if (authSubmit) authSubmit.disabled = false;
   }
-}
-
-authSubmitBtn?.addEventListener("click", handleAuthSubmit);
-authCard?.querySelector("form")?.addEventListener("submit", handleAuthSubmit);
-
-// Sidebar & Header elements
-const sidebar = appScreen?.querySelector(".sidebar");
-const myAvatarEl = sidebar?.querySelector(".sidebar-header .avatar");
-const myNameEl = sidebar?.querySelector(".sidebar-header .user-name");
-const myStatusEl = sidebar?.querySelector(".sidebar-header .user-status");
-const headerBtns = sidebar ? Array.from(sidebar.querySelectorAll(".sidebar-header .logout-btn")) : [];
-const soundBtn = headerBtns.find(b => b.textContent.includes("🔔") || b.textContent.includes("🔕"));
-const logoutBtn = headerBtns.find(b => b.textContent.includes("Выйти"));
-
-soundBtn?.addEventListener("click", () => {
-  soundEnabled = !soundEnabled;
-  soundBtn.classList.toggle("muted", !soundEnabled);
-  soundBtn.textContent = soundEnabled ? "🔔" : "🔕";
 });
 
-logoutBtn?.addEventListener("click", async () => {
+$("logout-btn")?.addEventListener("click", async () => {
   if (currentUser) {
     await update(ref(db, `users/${currentUser.uid}`), { online: false }).catch(() => {});
   }
+  activeChat = null;
+  document.body.classList.remove("mobile-chat-open");
   await signOut(auth);
 });
 
-// Nav tabs & Panes
-const navTabs = sidebar ? Array.from(sidebar.querySelectorAll(".nav-tab")) : [];
-const tabPanes = sidebar ? Array.from(sidebar.querySelectorAll(".tab-pane")) : [];
-
-function switchSidebarTab(index) {
-  navTabs.forEach((t, i) => t.classList.toggle("active", i === index));
-  tabPanes.forEach((p, i) => p.classList.toggle("hidden", i !== index));
-}
-
-navTabs.forEach((tab, idx) => {
-  tab.addEventListener("click", () => switchSidebarTab(idx));
-});
-
-// Pane 0: Личные
-const dmPane = tabPanes[0];
-const userSearchInput = dmPane?.querySelector("input");
-const dmLists = dmPane ? Array.from(dmPane.querySelectorAll(".chat-list")) : [];
-const foundUsersListEl = dmLists[0];
-const myDmsListEl = dmLists[1];
-
-userSearchInput?.addEventListener("input", () => renderUsersAndDms());
-
-// Pane 1: Комнаты
-const roomsPane = tabPanes[1];
-const createRoomOpenBtn = roomsPane ? findBtnByText(roomsPane, "Создать") : null;
-const joinRoomOpenBtn = roomsPane ? findBtnByText(roomsPane, "Войти") : null;
-const myRoomsListEl = roomsPane?.querySelector(".chat-list");
-
-// Pane 2: Другое (Игры)
-const otherPane = tabPanes[2];
-
-// Main Area & Chat View
-const mainArea = appScreen?.querySelector(".main-area");
-const emptyStateEl = mainArea?.querySelector(".empty-state");
-const chatViewEl = mainArea?.querySelector(".chat-view");
-const backBtn = chatViewEl?.querySelector(".back-btn");
-const chatHeaderTitleEl = chatViewEl?.querySelector(".chat-title");
-const chatHeaderSubEl = chatViewEl?.querySelector(".chat-subtitle");
-const showKeysBtn = chatViewEl ? findBtnByText(chatViewEl, "Ключи") : null;
-const messagesBoxEl = chatViewEl?.querySelector(".messages-box");
-
-// Встроенная в HTML панель стикеров
-const stickerPickerEl = chatViewEl?.querySelector(".sticker-picker");
-const stickerGridEl = stickerPickerEl?.querySelector(".sticker-grid");
-const stickerCloseBtn = stickerPickerEl ? findBtnByText(stickerPickerEl, "✕") : null;
-
-// Нижняя панель ввода
-const chatInputBar = chatViewEl?.querySelector(".chat-input-bar");
-const attachBtn = chatInputBar ? findBtnByText(chatInputBar, "📎") : null;
-const stickerToggleBtn = chatInputBar ? findBtnByText(chatInputBar, "🐾") : null;
-const msgTextarea = chatInputBar?.querySelector("textarea");
-const sendMsgBtn = chatInputBar?.querySelector(".send-btn");
-
-// Модальное окно создания / входа в комнату и просмотра ключей
-const modalBackdrop = document.querySelector(".modal-backdrop");
-const modalCard = modalBackdrop?.querySelector(".modal-card");
-const modalTitleEl = modalCard?.querySelector(".modal-header h3");
-const modalCloseBtn = modalCard?.querySelector(".close-modal");
-const modalInputs = modalCard ? Array.from(modalCard.querySelectorAll("input")) : [];
-const modalNameGroup = modalInputs[0]?.closest(".form-group");
-const modalRoomNameInput = modalInputs[0];
-const modalKey1Input = modalInputs[1];
-const modalKey2Input = modalInputs[2];
-const modalKeyRows = modalCard ? Array.from(modalCard.querySelectorAll(".key-row")) : [];
-const modalGenKey1Btn = modalKeyRows[0]?.querySelector("button");
-const modalGenKey2Btn = modalKeyRows[1]?.querySelector("button");
-const modalSubmitBtn = modalCard?.querySelector(".btn-primary");
-let modalMode = "create"; // 'create' | 'join' | 'view'
-
-// Lightbox
-const lightboxBackdrop = document.querySelector(".lightbox-backdrop");
-const lightboxImg = lightboxBackdrop?.querySelector("img");
-lightboxBackdrop?.addEventListener("click", () => lightboxBackdrop.classList.add("hidden"));
-
-// ==================== ROOMS MODAL LOGIC ====================
-function openRoomModal(mode) {
-  if (!modalBackdrop) return;
-  modalMode = mode;
-  modalBackdrop.classList.remove("hidden");
-
-  if (mode === "create") {
-    if (modalTitleEl) modalTitleEl.textContent = "Создать комнату";
-    modalNameGroup?.classList.remove("hidden");
-    if (modalRoomNameInput) { modalRoomNameInput.value = ""; modalRoomNameInput.readOnly = false; }
-    if (modalKey1Input) { modalKey1Input.value = randomKey(6); modalKey1Input.readOnly = false; }
-    if (modalKey2Input) { modalKey2Input.value = randomKey(6); modalKey2Input.readOnly = false; }
-    modalGenKey1Btn?.classList.remove("hidden");
-    modalGenKey2Btn?.classList.remove("hidden");
-    if (modalSubmitBtn) { modalSubmitBtn.textContent = "Открыть комнату"; modalSubmitBtn.classList.remove("hidden"); }
-  } else if (mode === "join") {
-    if (modalTitleEl) modalTitleEl.textContent = "Войти в закрытую комнату";
-    modalNameGroup?.classList.add("hidden");
-    if (modalKey1Input) { modalKey1Input.value = ""; modalKey1Input.readOnly = false; }
-    if (modalKey2Input) { modalKey2Input.value = ""; modalKey2Input.readOnly = false; }
-    modalGenKey1Btn?.classList.add("hidden");
-    modalGenKey2Btn?.classList.add("hidden");
-    if (modalSubmitBtn) { modalSubmitBtn.textContent = "Войти по ключам"; modalSubmitBtn.classList.remove("hidden"); }
-  } else if (mode === "view" && activeChat?.type === "room") {
-    const room = roomsMap[activeChat.id];
-    if (modalTitleEl) modalTitleEl.textContent = `Ключи комнаты «${activeChat.title}»`;
-    modalNameGroup?.classList.add("hidden");
-    if (modalKey1Input) { modalKey1Input.value = room?.key1 || "—"; modalKey1Input.readOnly = true; }
-    if (modalKey2Input) { modalKey2Input.value = room?.key2 || "—"; modalKey2Input.readOnly = true; }
-    modalGenKey1Btn?.classList.add("hidden");
-    modalGenKey2Btn?.classList.add("hidden");
-    modalSubmitBtn?.classList.add("hidden");
+$("notif-btn")?.addEventListener("click", async () => {
+  if ("Notification" in window && Notification.permission === "default") {
+    await Notification.requestPermission().catch(() => {});
   }
-}
-
-createRoomOpenBtn?.addEventListener("click", () => openRoomModal("create"));
-joinRoomOpenBtn?.addEventListener("click", () => openRoomModal("join"));
-showKeysBtn?.addEventListener("click", () => openRoomModal("view"));
-modalCloseBtn?.addEventListener("click", () => modalBackdrop?.classList.add("hidden"));
-modalBackdrop?.addEventListener("click", (e) => {
-  if (e.target === modalBackdrop) modalBackdrop.classList.add("hidden");
+  notificationsMuted = !notificationsMuted;
+  $("notif-btn").classList.toggle("muted", notificationsMuted);
+  $("notif-btn").title = notificationsMuted ? "Звук выключен" : "Уведомления включены";
 });
 
-modalGenKey1Btn?.addEventListener("click", () => {
-  if (modalKey1Input) modalKey1Input.value = randomKey(6);
-});
-modalGenKey2Btn?.addEventListener("click", () => {
-  if (modalKey2Input) modalKey2Input.value = randomKey(6);
+// Смена аватара
+$("my-avatar")?.addEventListener("click", () => {
+  $("avatar-file-input")?.click();
 });
 
-modalSubmitBtn?.addEventListener("click", async () => {
-  if (!currentUser) return;
-  const key1 = (modalKey1Input?.value || "").trim().toUpperCase();
-  const key2 = (modalKey2Input?.value || "").trim().toUpperCase();
-
-  if (modalMode === "create") {
-    const name = (modalRoomNameInput?.value || "").trim();
-    if (!name || !key1 || !key2) {
-      alert("Заполните название комнаты и оба ключа!");
-      return;
-    }
-    const roomId = "room_" + Date.now();
-    const roomObj = {
-      id: roomId,
-      name,
-      key1,
-      key2,
-      createdBy: currentUser.uid,
-      createdAt: Date.now()
-    };
-    await set(ref(db, `rooms/${roomId}`), roomObj);
-    await set(ref(db, `userRooms/${currentUser.uid}/${roomId}`), {
-      joinedAt: Date.now(),
-      name
-    });
-    modalBackdrop?.classList.add("hidden");
-    openRoomChat(roomId, name);
-  } else if (modalMode === "join") {
-    if (!key1 || !key2) {
-      alert("Введите оба ключа доступа!");
-      return;
-    }
-    const snap = await get(ref(db, "rooms"));
-    const allRooms = snap.val() || {};
-    const foundEntry = Object.entries(allRooms).find(([, r]) => {
-      const rk1 = String(r.key1 || "").trim().toUpperCase();
-      const rk2 = String(r.key2 || "").trim().toUpperCase();
-      return (rk1 === key1 && rk2 === key2) || (rk1 === key2 && rk2 === key1);
-    });
-
-    if (!foundEntry) {
-      alert("Комната с такими ключами не найдена!");
-      return;
-    }
-
-    const [roomId, room] = foundEntry;
-    await set(ref(db, `userRooms/${currentUser.uid}/${roomId}`), {
-      joinedAt: Date.now(),
-      name: room.name || roomId
-    });
-    modalBackdrop?.classList.add("hidden");
-    openRoomChat(roomId, room.name || roomId);
+$("avatar-file-input")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !currentUser) return;
+  try {
+    const dataUrl = await compressImageToDataUrl(file, 256, 0.82);
+    await update(ref(db, `users/${currentUser.uid}`), { avatar: dataUrl });
+    if (currentProfile) currentProfile.avatar = dataUrl;
+    if ($("my-avatar")) $("my-avatar").innerHTML = renderAvatarHtml(currentProfile, "🐹", true);
+  } catch (err) {
+    alert("Не удалось загрузить аватар: " + err.message);
+  } finally {
+    e.target.value = "";
   }
 });
 
-// ==================== AUTH STATE & DATA SYNC ====================
 onAuthStateChanged(auth, async (user) => {
   currentUser = user;
   if (!user) {
     authScreen?.classList.remove("hidden");
     appScreen?.classList.add("hidden");
-    document.body.classList.remove("mobile-chat-open");
     return;
   }
 
   authScreen?.classList.add("hidden");
   appScreen?.classList.remove("hidden");
+  lastSeenMsgTimestamp = Date.now();
 
   const userRef = ref(db, `users/${user.uid}`);
-  const snap = await get(userRef);
-  if (!snap.exists()) {
-    const fallbackNick = user.displayName || (user.email ? user.email.split("@")[0] : "Хомяк");
+  try {
+    const snap = await get(userRef);
+    if (!snap.exists()) {
+      currentProfile = {
+        uid: user.uid,
+        nick: user.displayName || user.email.split("@")[0],
+        email: user.email,
+        online: true
+      };
+      await set(userRef, currentProfile);
+    } else {
+      currentProfile = snap.val();
+      await update(userRef, { online: true });
+    }
+    $("db-warning")?.classList.add("hidden");
+  } catch (err) {
     currentProfile = {
       uid: user.uid,
-      nick: fallbackNick,
-      nickname: fallbackNick,
-      email: user.email || "",
-      online: true
+      nick: user.displayName || user.email.split("@")[0],
+      email: user.email
     };
-    await set(userRef, currentProfile);
-  } else {
-    currentProfile = snap.val();
-    await update(userRef, { online: true });
+    const warn = $("db-warning");
+    if (warn) {
+      warn.textContent = "Проблема с доступом к базе данных: " + err.message;
+      warn.classList.remove("hidden");
+    }
   }
 
-  const displayNick = getUserDisplayName(currentProfile);
-  if (myNameEl) myNameEl.textContent = displayNick;
-  if (myStatusEl) myStatusEl.textContent = "В сети";
-  if (myAvatarEl) myAvatarEl.textContent = displayNick[0].toUpperCase();
+  const myNick = getUserDisplayName(currentProfile, "Хомяк");
+  if ($("my-name")) $("my-name").textContent = myNick;
+  if ($("my-avatar")) $("my-avatar").innerHTML = renderAvatarHtml(currentProfile, myNick, true);
 
   initDataListeners();
-  initStickerUI();
-  fetchStickersFromGitHub();
   initBattleship();
   initFruitGame();
+  initStickerUI();
+  fetchStickersFromGitHub();
 });
 
+// ==================== SIDEBAR NAVIGATION ====================
+document.querySelectorAll(".nav-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".nav-tab").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.add("hidden"));
+    const pane = $(`pane-${target}`);
+    if (pane) pane.classList.remove("hidden");
+  });
+});
+
+// ==================== USERS, DMS & ROOMS ====================
 function initDataListeners() {
   onValue(ref(db, "users"), (snap) => {
     usersMap = snap.val() || {};
+    if (currentUser && usersMap[currentUser.uid]) {
+      currentProfile = usersMap[currentUser.uid];
+      const myNick = getUserDisplayName(currentProfile, "Хомяк");
+      if ($("my-name")) $("my-name").textContent = myNick;
+      if ($("my-avatar")) $("my-avatar").innerHTML = renderAvatarHtml(currentProfile, myNick, true);
+    }
     renderUsersAndDms();
     updateBattleshipPeerSelect();
-    if (activeChat?.type === "dm" && chatHeaderSubEl) {
+    if (activeChat?.type === "dm") {
       const peer = usersMap[activeChat.peerUid];
-      chatHeaderSubEl.textContent = peer?.online ? "Онлайн" : "Не в сети";
+      if ($("chat-header-sub") && !$("chat-header-sub").classList.contains("typing-active")) {
+        $("chat-header-sub").textContent = peer?.online ? "В сети" : "Не в сети";
+      }
     }
   });
 
   onValue(ref(db, `userDms/${currentUser.uid}`), (snap) => {
+    const prevMap = userDmsMap;
     userDmsMap = snap.val() || {};
+
+    Object.entries(userDmsMap).forEach(([peerUid, info]) => {
+      const prevTs = prevMap[peerUid]?.updatedAt || 0;
+      if (
+        info?.updatedAt &&
+        info.updatedAt > prevTs &&
+        info.updatedAt > lastSeenMsgTimestamp &&
+        info.lastSenderId &&
+        info.lastSenderId !== currentUser.uid &&
+        !(activeChat?.type === "dm" && activeChat?.peerUid === peerUid)
+      ) {
+        playNotificationBeep();
+      }
+    });
+
     renderUsersAndDms();
     updateBattleshipPeerSelect();
-  });
-
-  onValue(ref(db, "rooms"), (snap) => {
-    roomsMap = snap.val() || {};
-    renderRoomsList();
   });
 
   onValue(ref(db, `userRooms/${currentUser.uid}`), (snap) => {
@@ -477,124 +411,262 @@ function initDataListeners() {
   });
 }
 
-// ==================== RENDER USERS, DMS & ROOMS ====================
+const searchInput = $("user-search");
+searchInput?.addEventListener("input", () => renderUsersAndDms());
+
 function renderUsersAndDms() {
-  if (!currentUser) return;
-  const q = (userSearchInput?.value || "").trim().toLowerCase();
+  const searchWrap = $("search-results-wrap");
+  const searchResultsEl = $("search-results");
+  const dmListEl = $("dm-list");
+  if (!dmListEl) return;
 
-  // 1. Найденные пользователи (поиск по никам)
-  if (foundUsersListEl) {
-    foundUsersListEl.innerHTML = "";
-    const foundTitle = foundUsersListEl.previousElementSibling;
-    const matches = Object.entries(usersMap).filter(([uid, u]) => {
-      if (uid === currentUser.uid) return false;
-      if (!q) return false;
-      const name = getUserDisplayName(u).toLowerCase();
-      return name.includes(q);
-    });
+  const queryText = (searchInput?.value || "").trim().toLowerCase();
 
-    if (foundTitle) foundTitle.classList.toggle("hidden", matches.length === 0);
-    foundUsersListEl.classList.toggle("hidden", matches.length === 0);
+  if (searchWrap && searchResultsEl) {
+    searchResultsEl.innerHTML = "";
+    if (queryText.length > 0) {
+      const matchedUids = Object.keys(usersMap).filter((uid) => {
+        if (uid === currentUser.uid) return false;
+        const u = usersMap[uid];
+        const nick = getUserDisplayName(u, "").toLowerCase();
+        const email = (u.email || "").toLowerCase();
+        return nick.includes(queryText) || email.includes(queryText);
+      });
 
-    matches.forEach(([uid, u]) => {
-      const name = getUserDisplayName(u);
-      const item = document.createElement("div");
-      item.className = "chat-item" + (activeChat?.type === "dm" && activeChat?.peerUid === uid ? " active" : "");
-      item.innerHTML = `
-        <div class="chat-item-avatar">${escapeHtml(name[0].toUpperCase())}</div>
-        <div class="chat-item-info">
-          <div class="chat-item-title">${escapeHtml(name)}</div>
-          <div class="chat-item-sub">${u.online ? "Онлайн" : "Не в сети"}</div>
-        </div>
-      `;
-      item.addEventListener("click", () => openDmChat(uid));
-      foundUsersListEl.appendChild(item);
-    });
-  }
-
-  // 2. Мои переписки
-  if (myDmsListEl) {
-    myDmsListEl.innerHTML = "";
-    const dmEntries = Object.entries(userDmsMap)
-      .filter(([uid]) => uid !== currentUser.uid)
-      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-
-    if (dmEntries.length === 0) {
-      myDmsListEl.innerHTML = `<div class="chat-item-sub" style="padding: 8px 4px;">Пока нет переписок. Введите ник в поиске выше!</div>`;
-      return;
+      searchWrap.classList.remove("hidden");
+      if (matchedUids.length === 0) {
+        searchResultsEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px 4px;">Никого не найдено</div>`;
+      } else {
+        matchedUids.forEach((uid) => {
+          const u = usersMap[uid];
+          const nick = getUserDisplayName(u, "Пользователь");
+          const item = document.createElement("div");
+          item.className = "chat-item" + (activeChat?.type === "dm" && activeChat?.peerUid === uid ? " active" : "");
+          item.innerHTML = `
+            <div class="chat-item-avatar">${renderAvatarHtml(u, nick)}</div>
+            <div class="chat-item-info">
+              <div class="chat-item-title">${escapeHtml(nick)}</div>
+              <div class="chat-item-sub">${u.online ? "В сети" : "Нажмите, чтобы написать"}</div>
+            </div>
+          `;
+          item.addEventListener("click", () => openDmChat(uid));
+          searchResultsEl.appendChild(item);
+        });
+      }
+    } else {
+      searchWrap.classList.add("hidden");
     }
-
-    dmEntries.forEach(([uid, dmInfo]) => {
-      const u = usersMap[uid];
-      const name = getUserDisplayName(u);
-      if (q && !name.toLowerCase().includes(q)) return;
-
-      const item = document.createElement("div");
-      item.className = "chat-item" + (activeChat?.type === "dm" && activeChat?.peerUid === uid ? " active" : "");
-      item.innerHTML = `
-        <div class="chat-item-avatar">${escapeHtml(name[0].toUpperCase())}</div>
-        <div class="chat-item-info">
-          <div class="chat-item-title">${escapeHtml(name)}</div>
-          <div class="chat-item-sub">${escapeHtml(dmInfo.lastMessage || (u?.online ? "Онлайн" : "Не в сети"))}</div>
-        </div>
-      `;
-      item.addEventListener("click", () => openDmChat(uid));
-      myDmsListEl.appendChild(item);
-    });
   }
-}
 
-function renderRoomsList() {
-  if (!myRoomsListEl || !currentUser) return;
-  myRoomsListEl.innerHTML = "";
+  dmListEl.innerHTML = "";
+  const dmEntries = Object.entries(userDmsMap)
+    .filter(([uid]) => uid !== currentUser.uid)
+    .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
 
-  // Показываем комнаты, в которые пользователь вошёл, или которые создал
-  const visibleRooms = Object.entries(roomsMap).filter(([roomId, room]) => {
-    return Boolean(userRoomsMap[roomId]) || room.createdBy === currentUser.uid;
-  });
-
-  if (visibleRooms.length === 0) {
-    myRoomsListEl.innerHTML = `<div class="chat-item-sub" style="padding: 8px 4px;">Нет открытых комнат. Создайте комнату или войдите по двум ключам!</div>`;
+  if (dmEntries.length === 0) {
+    dmListEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px 4px;">Пока нет переписок. Найдите друга через поиск выше!</div>`;
     return;
   }
 
-  visibleRooms.forEach(([roomId, room]) => {
-    const title = room.name || roomId;
+  dmEntries.forEach(([uid, dmInfo]) => {
+    const u = usersMap[uid] || { nick: dmInfo.peerName || "Пользователь", online: false };
+    const nick = getUserDisplayName(u, dmInfo.peerName || "Пользователь");
+    const timeStr = formatTime(dmInfo.updatedAt);
+    const subText = dmInfo.lastMessage
+      ? `${dmInfo.lastMessage}${timeStr ? " • " + timeStr : ""}`
+      : (u.online ? "В сети" : "Не в сети");
+
+    const item = document.createElement("div");
+    item.className = "chat-item" + (activeChat?.type === "dm" && activeChat?.peerUid === uid ? " active" : "");
+    item.innerHTML = `
+      <div class="chat-item-avatar">${renderAvatarHtml(u, nick)}</div>
+      <div class="chat-item-info">
+        <div class="chat-item-title">${escapeHtml(nick)}</div>
+        <div class="chat-item-sub">${escapeHtml(subText)}</div>
+      </div>
+    `;
+    item.addEventListener("click", () => openDmChat(uid));
+    dmListEl.appendChild(item);
+  });
+}
+
+// ==================== ROOMS WITH TWO KEYS ====================
+function renderRoomsList() {
+  const listEl = $("room-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  const entries = Object.entries(userRoomsMap).sort((a, b) => (b[1]?.joinedAt || 0) - (a[1]?.joinedAt || 0));
+  if (entries.length === 0) {
+    listEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px 4px;">Нет сохранённых комнат. Создайте новую или войдите по двум ключам.</div>`;
+    return;
+  }
+
+  entries.forEach(([roomId, roomInfo]) => {
+    const title = roomInfo.name || roomId;
     const item = document.createElement("div");
     item.className = "chat-item" + (activeChat?.type === "room" && activeChat?.id === roomId ? " active" : "");
     item.innerHTML = `
       <div class="chat-item-avatar">🔐</div>
       <div class="chat-item-info">
         <div class="chat-item-title">${escapeHtml(title)}</div>
-        <div class="chat-item-sub">Закрытая комната</div>
+        <div class="chat-item-sub">Закрытая комната (2 ключа)</div>
       </div>
     `;
-    item.addEventListener("click", () => openRoomChat(roomId, title));
-    myRoomsListEl.appendChild(item);
+    item.addEventListener("click", () => openRoomChat(roomId, title, roomInfo.key1, roomInfo.key2));
+    listEl.appendChild(item);
   });
 }
+
+function openRoomModal(mode) {
+  roomModalMode = mode;
+  const modal = $("room-modal");
+  const titleEl = $("room-modal-title");
+  const submitEl = $("room-modal-submit");
+  const nameInput = $("room-name-input");
+  const key1Input = $("room-key1-input");
+  const key2Input = $("room-key2-input");
+
+  if (nameInput) nameInput.value = "";
+  if (mode === "create") {
+    if (titleEl) titleEl.textContent = "Создать комнату";
+    if (submitEl) submitEl.textContent = "Создать и открыть";
+    if (key1Input) key1Input.value = generateRandomKey(8);
+    if (key2Input) key2Input.value = generateRandomKey(8);
+  } else {
+    if (titleEl) titleEl.textContent = "Войти в комнату по ключам";
+    if (submitEl) submitEl.textContent = "Войти в комнату";
+    if (key1Input) key1Input.value = "";
+    if (key2Input) key2Input.value = "";
+  }
+
+  modal?.classList.remove("hidden");
+}
+
+$("open-create-room")?.addEventListener("click", () => openRoomModal("create"));
+$("open-join-room")?.addEventListener("click", () => openRoomModal("join"));
+$("close-room-modal")?.addEventListener("click", () => $("room-modal")?.classList.add("hidden"));
+
+$("room-modal")?.addEventListener("click", (e) => {
+  if (e.target === $("room-modal")) {
+    $("room-modal")?.classList.add("hidden");
+  }
+});
+
+document.querySelectorAll(".gen-key-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const targetInput = $(btn.dataset.target);
+    if (targetInput) targetInput.value = generateRandomKey(8);
+  });
+});
+
+$("room-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!currentUser) return;
+
+  const name = $("room-name-input")?.value.trim();
+  const key1 = $("room-key1-input")?.value.trim();
+  const key2 = $("room-key2-input")?.value.trim();
+  if (!name || !key1 || !key2) return;
+
+  const submitBtn = $("room-modal-submit");
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    if (roomModalMode === "create") {
+      const roomId = "room_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      const roomData = {
+        name,
+        key1,
+        key2,
+        createdBy: currentUser.uid,
+        createdAt: Date.now()
+      };
+      await set(ref(db, `rooms/${roomId}`), roomData);
+      await set(ref(db, `userRooms/${currentUser.uid}/${roomId}`), {
+        name,
+        key1,
+        key2,
+        joinedAt: Date.now()
+      });
+      $("room-modal")?.classList.add("hidden");
+      openRoomChat(roomId, name, key1, key2);
+    } else {
+      const roomsSnap = await get(ref(db, "rooms"));
+      const allRooms = roomsSnap.val() || {};
+      const foundEntry = Object.entries(allRooms).find(([, r]) => {
+        return (
+          (r.name || "").trim().toLowerCase() === name.toLowerCase() &&
+          String(r.key1 || "").trim() === key1 &&
+          String(r.key2 || "").trim() === key2
+        );
+      });
+
+      if (!foundEntry) {
+        alert("Комната не найдена! Проверьте точное название и оба кода-ключа.");
+        return;
+      }
+
+      const [roomId, roomObj] = foundEntry;
+      await set(ref(db, `userRooms/${currentUser.uid}/${roomId}`), {
+        name: roomObj.name,
+        key1: roomObj.key1,
+        key2: roomObj.key2,
+        joinedAt: Date.now()
+      });
+      $("room-modal")?.classList.add("hidden");
+      openRoomChat(roomId, roomObj.name, roomObj.key1, roomObj.key2);
+    }
+  } catch (err) {
+    alert("Ошибка при работе с комнатой: " + err.message);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
+$("copy-room-btn")?.addEventListener("click", async () => {
+  if (!activeChat || activeChat.type !== "room") return;
+  let { title, key1, key2 } = activeChat;
+  if (!key1 || !key2) {
+    const snap = await get(ref(db, `rooms/${activeChat.id}`));
+    if (snap.exists()) {
+      key1 = snap.val().key1 || "";
+      key2 = snap.val().key2 || "";
+      activeChat.key1 = key1;
+      activeChat.key2 = key2;
+    }
+  }
+  const shareText = `Комната: ${title}\nКод-ключ №1: ${key1}\nКод-ключ №2: ${key2}`;
+  try {
+    await navigator.clipboard.writeText(shareText);
+    alert("Данные комнаты скопированы в буфер обмена:\n\n" + shareText);
+  } catch (_) {
+    prompt("Скопируйте данные комнаты вручную:", shareText);
+  }
+});
 
 // ==================== CHAT VIEW & MESSAGES ====================
 function openDmChat(peerUid) {
   const dmId = getDmId(currentUser.uid, peerUid);
-  const peer = usersMap[peerUid];
-  const title = getUserDisplayName(peer);
+  const peer = usersMap[peerUid] || { nick: userDmsMap[peerUid]?.peerName || "Собеседник" };
   activeChat = {
     type: "dm",
     id: dmId,
     peerUid,
-    title
+    title: getUserDisplayName(peer, "Собеседник")
   };
   showChatView();
   subscribeMessages(ref(db, `dms/${dmId}/messages`));
   renderUsersAndDms();
 }
 
-function openRoomChat(roomId, title) {
+function openRoomChat(roomId, title, key1 = "", key2 = "") {
   activeChat = {
     type: "room",
     id: roomId,
-    title
+    title,
+    key1,
+    key2
   };
   showChatView();
   subscribeMessages(ref(db, `rooms/${roomId}/messages`));
@@ -602,33 +674,39 @@ function openRoomChat(roomId, title) {
 }
 
 function showChatView() {
-  emptyStateEl?.classList.add("hidden");
-  chatViewEl?.classList.remove("hidden");
+  $("empty-chat")?.classList.add("hidden");
+  $("active-chat")?.classList.remove("hidden");
   document.body.classList.add("mobile-chat-open");
 
-  if (chatHeaderTitleEl) chatHeaderTitleEl.textContent = activeChat.title;
-  if (chatHeaderSubEl) {
-    if (activeChat.type === "dm") {
-      const peer = usersMap[activeChat.peerUid];
-      chatHeaderSubEl.textContent = peer?.online ? "Онлайн" : "Не в сети";
-    } else {
-      chatHeaderSubEl.textContent = "Закрытая комната с двумя ключами";
+  if ($("chat-header-title")) $("chat-header-title").textContent = activeChat.title;
+
+  const roomTools = $("room-tools");
+  if (activeChat.type === "dm") {
+    roomTools?.classList.add("hidden");
+    const peer = usersMap[activeChat.peerUid];
+    if ($("chat-header-sub")) {
+      $("chat-header-sub").textContent = peer?.online ? "В сети" : "Не в сети";
     }
-  }
-  if (showKeysBtn) {
-    showKeysBtn.classList.toggle("hidden", activeChat.type !== "room");
+  } else {
+    roomTools?.classList.remove("hidden");
+    if ($("chat-header-sub")) {
+      $("chat-header-sub").textContent = "Закрытая комната (2 ключа)";
+    }
   }
 }
 
-backBtn?.addEventListener("click", () => {
+$("mobile-back-btn")?.addEventListener("click", () => {
   document.body.classList.remove("mobile-chat-open");
 });
 
 function subscribeMessages(dbRef) {
-  if (activeMessagesRef) off(activeMessagesRef);
+  if (activeMessagesRef) {
+    off(activeMessagesRef);
+  }
   activeMessagesRef = query(dbRef, limitToLast(100));
   onValue(activeMessagesRef, (snap) => {
-    renderMessages(snap.val() || {});
+    const msgs = snap.val() || {};
+    renderMessages(msgs);
   });
 }
 
@@ -643,18 +721,17 @@ function isStickerMessage(text) {
 }
 
 function renderMessages(msgs) {
-  if (!messagesBoxEl) return;
-  messagesBoxEl.innerHTML = "";
+  const container = $("messages-box");
+  if (!container) return;
+  container.innerHTML = "";
 
   Object.entries(msgs).forEach(([, m]) => {
-    const isOwn = m.senderId === currentUser.uid;
+    const isMe = m.senderId === currentUser.uid;
     const row = document.createElement("div");
-    // Классы строго из style.css: msg-row own / msg-row other
-    row.className = "msg-row " + (isOwn ? "own" : "other");
+    row.className = "msg-row " + (isMe ? "own" : "other");
 
-    const senderName = m.senderName || getUserDisplayName(usersMap[m.senderId]);
-    const authorHtml = (!isOwn && activeChat?.type === "room")
-      ? `<div class="msg-author">${escapeHtml(senderName)}</div>`
+    const authorHtml = !isMe && activeChat?.type === "room"
+      ? `<div class="msg-author">${escapeHtml(m.senderName || "Участник")}</div>`
       : "";
 
     if (m.type === "battle_invite" && m.battleId) {
@@ -663,7 +740,7 @@ function renderMessages(msgs) {
       let actionHtml = "";
 
       if (status === "pending") {
-        if (!isOwn) {
+        if (!isMe) {
           actionHtml = `
             <div class="battle-chat-actions">
               <button type="button" class="btn-primary btn-small" data-accept-battle="${m.battleId}">⚔️ Принять бой</button>
@@ -673,7 +750,7 @@ function renderMessages(msgs) {
         } else {
           actionHtml = `
             <div class="battle-chat-actions">
-              <span class="battle-chat-desc">Ожидание соперника...</span>
+              <span class="battle-chat-desc">Ожидание ответа соперника...</span>
               <button type="button" class="btn-secondary btn-small" data-decline-battle="${m.battleId}">Отменить</button>
             </div>
           `;
@@ -685,17 +762,15 @@ function renderMessages(msgs) {
           </div>
         `;
       } else {
-        actionHtml = `<div class="battle-chat-desc">Партия завершена</div>`;
+        actionHtml = `<div class="battle-chat-desc">Партия завершена или отменена</div>`;
       }
 
       row.innerHTML = `
         ${authorHtml}
-        <div class="msg-bubble">
-          <div class="battle-chat-card">
-            <div class="battle-chat-title">🚢 Вызов в «Морской бой»</div>
-            <div class="battle-chat-desc">${escapeHtml(senderName)} предлагает сыграть!</div>
-            ${actionHtml}
-          </div>
+        <div class="msg-bubble battle-chat-card">
+          <div class="battle-chat-title">🚢 Вызов в «Морской бой»</div>
+          <div class="battle-chat-desc">${escapeHtml(m.senderName || "Игрок")} предлагает сыграть!</div>
+          ${actionHtml}
           <div class="msg-time">${formatTime(m.timestamp)}</div>
         </div>
       `;
@@ -708,12 +783,11 @@ function renderMessages(msgs) {
           <div class="msg-time">${formatTime(m.timestamp)}</div>
         </div>
       `;
-    } else if (m.imageUrl || m.image) {
-      const imgSrc = m.imageUrl || m.image;
+    } else if (m.type === "image" && m.imageUrl) {
       row.innerHTML = `
         ${authorHtml}
         <div class="msg-bubble">
-          <img class="msg-img" src="${escapeHtml(imgSrc)}" alt="Фото" loading="lazy" />
+          <img class="msg-img" src="${escapeHtml(m.imageUrl)}" alt="Фото" loading="lazy" />
           ${m.text ? `<div class="msg-text">${escapeHtml(m.text)}</div>` : ""}
           <div class="msg-time">${formatTime(m.timestamp)}</div>
         </div>
@@ -722,100 +796,129 @@ function renderMessages(msgs) {
       row.innerHTML = `
         ${authorHtml}
         <div class="msg-bubble">
-          <div class="msg-text">${escapeHtml(m.text)}</div>
+          <div class="msg-text">${escapeHtml(m.text || "")}</div>
           <div class="msg-time">${formatTime(m.timestamp)}</div>
         </div>
       `;
     }
 
-    messagesBoxEl.appendChild(row);
+    container.appendChild(row);
   });
 
-  messagesBoxEl.querySelectorAll(".msg-img").forEach((img) => {
+  container.querySelectorAll(".msg-img").forEach((img) => {
     img.addEventListener("click", () => {
-      if (lightboxImg && lightboxBackdrop) {
-        lightboxImg.src = img.src;
-        lightboxBackdrop.classList.remove("hidden");
-      }
+      if ($("lightbox-img")) $("lightbox-img").src = img.src;
+      $("image-lightbox")?.classList.remove("hidden");
     });
   });
 
-  messagesBoxEl.querySelectorAll("[data-accept-battle]").forEach((btn) => {
+  container.querySelectorAll("[data-accept-battle]").forEach((btn) => {
     btn.addEventListener("click", () => acceptBattle(btn.dataset.acceptBattle));
   });
-  messagesBoxEl.querySelectorAll("[data-decline-battle]").forEach((btn) => {
+  container.querySelectorAll("[data-decline-battle]").forEach((btn) => {
     btn.addEventListener("click", () => cancelOrDeclineBattle(btn.dataset.declineBattle));
   });
-  messagesBoxEl.querySelectorAll("[data-open-battle]").forEach((btn) => {
+  container.querySelectorAll("[data-open-battle]").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeBattleId = btn.dataset.openBattle;
-      switchSidebarTab(2);
+      document.body.classList.remove("mobile-chat-open");
+      switchToOtherTab();
       renderBattleshipUI();
     });
   });
 
-  messagesBoxEl.scrollTop = messagesBoxEl.scrollHeight;
+  container.scrollTop = container.scrollHeight;
 }
 
-async function handleSendText() {
-  const text = (msgTextarea?.value || "").trim();
-  if (!text || !activeChat) return;
-  msgTextarea.value = "";
-  msgTextarea.style.height = "42px";
-  await sendChatMessage({ text });
+$("image-lightbox")?.addEventListener("click", () => {
+  $("image-lightbox")?.classList.add("hidden");
+});
+
+// ==================== SENDING MESSAGES & IMAGES ====================
+const msgForm = $("message-form");
+const msgInput = $("message-input");
+
+function autoResizeTextarea() {
+  if (!msgInput) return;
+  msgInput.style.height = "auto";
+  msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px";
 }
 
-sendMsgBtn?.addEventListener("click", handleSendText);
-msgTextarea?.addEventListener("keydown", (e) => {
+msgInput?.addEventListener("input", autoResizeTextarea);
+
+msgInput?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    handleSendText();
+    msgForm?.requestSubmit();
   }
 });
-msgTextarea?.addEventListener("input", () => {
-  msgTextarea.style.height = "42px";
-  msgTextarea.style.height = Math.min(msgTextarea.scrollHeight, 120) + "px";
+
+msgForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = msgInput?.value.trim();
+  if (!text || !activeChat) return;
+  msgInput.value = "";
+  autoResizeTextarea();
+  await sendChatMessage({ text });
 });
 
-// Прикрепление фото через скрытый file input
-attachBtn?.addEventListener("click", () => {
-  if (!activeChat) return;
-  const fileInput = document.createElement("input");
-  fileInput.type = "file";
-  fileInput.accept = "image/*";
-  fileInput.onchange = () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      await sendChatMessage({ imageUrl: reader.result, text: "" });
-    };
-    reader.readAsDataURL(file);
-  };
-  fileInput.click();
+$("attach-img-btn")?.addEventListener("click", () => {
+  if (!activeChat) {
+    alert("Сначала выберите чат или комнату!");
+    return;
+  }
+  $("chat-image-input")?.click();
+});
+
+$("chat-image-input")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !activeChat) return;
+  try {
+    const dataUrl = await compressImageToDataUrl(file, 960, 0.82);
+    await sendChatMessage({
+      type: "image",
+      imageUrl: dataUrl,
+      text: ""
+    });
+  } catch (err) {
+    alert("Ошибка отправки фото: " + err.message);
+  } finally {
+    e.target.value = "";
+  }
 });
 
 async function sendChatMessage(payload) {
   if (!activeChat || !currentUser) return;
-  const senderName = getUserDisplayName(currentProfile);
+  const senderName = getUserDisplayName(currentProfile, "Хомяк");
+  const now = Date.now();
   const msgData = {
     senderId: currentUser.uid,
     senderName,
-    timestamp: Date.now(),
+    timestamp: now,
     ...payload
   };
 
   if (activeChat.type === "dm") {
     const dmId = activeChat.id;
     await push(ref(db, `dms/${dmId}/messages`), msgData);
-    const preview = payload.type === "sticker" ? "🐾 Стикер" : (payload.imageUrl ? "📷 Фото" : (payload.text || "Сообщение"));
+    const preview =
+      payload.type === "sticker"
+        ? "🐾 Стикер"
+        : payload.type === "image"
+        ? "🖼 Фотография"
+        : (payload.text || "Сообщение");
+
     await update(ref(db, `userDms/${currentUser.uid}/${activeChat.peerUid}`), {
+      peerName: activeChat.title,
       lastMessage: preview,
-      updatedAt: Date.now()
+      lastSenderId: currentUser.uid,
+      updatedAt: now
     });
     await update(ref(db, `userDms/${activeChat.peerUid}/${currentUser.uid}`), {
+      peerName: senderName,
       lastMessage: preview,
-      updatedAt: Date.now()
+      lastSenderId: currentUser.uid,
+      updatedAt: now
     });
   } else {
     await push(ref(db, `rooms/${activeChat.id}/messages`), msgData);
@@ -824,27 +927,31 @@ async function sendChatMessage(payload) {
 
 // ==================== STICKERS PICKER UI ====================
 function initStickerUI() {
-  if (!stickerPickerEl || stickerPickerEl.dataset.init) return;
-  stickerPickerEl.dataset.init = "1";
+  const stickerBtn = $("sticker-btn");
+  const picker = $("sticker-picker");
+  const closeBtn = $("close-sticker-picker");
+  if (!stickerBtn || !picker || stickerBtn.dataset.init) return;
+  stickerBtn.dataset.init = "1";
 
-  stickerToggleBtn?.addEventListener("click", () => {
-    stickerPickerEl.classList.toggle("hidden");
-    if (!stickerPickerEl.classList.contains("hidden")) {
+  stickerBtn.addEventListener("click", () => {
+    picker.classList.toggle("hidden");
+    if (!picker.classList.contains("hidden")) {
       renderStickerPicker();
     }
   });
 
-  stickerCloseBtn?.addEventListener("click", () => {
-    stickerPickerEl.classList.add("hidden");
+  closeBtn?.addEventListener("click", () => {
+    picker.classList.add("hidden");
   });
 }
 
 function renderStickerPicker() {
-  if (!stickerGridEl) return;
-  stickerGridEl.innerHTML = "";
+  const grid = $("sticker-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
 
   if (!loadedStickers.length) {
-    stickerGridEl.innerHTML = `<div class="chat-item-sub">Нет стикеров</div>`;
+    grid.innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:8px;">Стикеры не найдены</div>`;
     return;
   }
 
@@ -854,41 +961,28 @@ function renderStickerPicker() {
     item.className = "sticker-item";
     item.innerHTML = `<img src="${escapeHtml(src)}" alt="sticker" loading="lazy" />`;
     item.addEventListener("click", async () => {
-      stickerPickerEl?.classList.add("hidden");
+      $("sticker-picker")?.classList.add("hidden");
       await sendChatMessage({
         type: "sticker",
         stickerUrl: src,
         text: src
       });
     });
-    stickerGridEl.appendChild(item);
+    grid.appendChild(item);
   });
 }
 
 // ==================== BATTLESHIP GAME ====================
 const SHIP_SIZES = [4, 3, 3, 2, 2, 2, 1, 1, 1, 1];
 
-const bsCard = otherPane?.querySelectorAll(".game-card")[0];
-const bsSections = bsCard ? Array.from(bsCard.querySelectorAll(".bs-section")) : [];
-const bsLobbyEl = bsSections[0];
-const bsWaitingEl = bsSections[1];
-const bsSetupEl = bsSections[2];
-const bsPlayEl = bsSections[3];
-
-const bsResetTopBtn = bsCard ? findBtnByText(bsCard, "Выйти") : null;
-const bsPeerSelect = bsLobbyEl?.querySelector("select");
-const bsChallengeBtn = bsLobbyEl ? findBtnByText(bsLobbyEl, "Вызов") : null;
-const bsInvitesListEl = bsLobbyEl?.querySelector(".bs-invites-list");
-const bsCancelWaitBtn = bsWaitingEl ? findBtnByText(bsWaitingEl, "Отменить") : null;
-
-const bsGrids = bsCard ? Array.from(bsCard.querySelectorAll(".bs-grid")) : [];
-const bsSetupGridEl = bsGrids[0];
-const bsEnemyGridEl = bsGrids[1];
-const bsOwnGridEl = bsGrids[2];
-
-const bsRandomBtn = bsSetupEl ? findBtnByText(bsSetupEl, "Случайно") : null;
-const bsReadyBtn = bsSetupEl ? findBtnByText(bsSetupEl, "Готов") : null;
-const bsTurnBannerEl = bsPlayEl?.querySelector(".bs-turn-banner");
+function switchToOtherTab() {
+  document.querySelectorAll(".nav-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === "other");
+  });
+  document.querySelectorAll(".tab-pane").forEach((p) => {
+    p.classList.toggle("hidden", p.id !== "pane-other");
+  });
+}
 
 function generateRandomFleet() {
   const board = Array.from({ length: 10 }, () => Array(10).fill(0));
@@ -934,28 +1028,25 @@ function generateRandomFleet() {
 }
 
 function initBattleship() {
-  if (!bsCard || bsCard.dataset.init) return;
-  bsCard.dataset.init = "1";
-
   localSetupShips = generateRandomFleet();
   renderSetupGrid();
 
-  bsResetTopBtn?.addEventListener("click", async () => {
-    if (!currentUser) return;
-    const myEntries = Object.entries(battlesMap).filter(([id]) => id.includes(currentUser.uid));
-    for (const [id] of myEntries) {
-      await remove(ref(db, `battles/${id}`)).catch(() => {});
+  $("bs-leave-btn")?.addEventListener("click", async () => {
+    if (activeBattleId) {
+      await cancelOrDeclineBattle(activeBattleId);
     }
-    activeBattleId = null;
-    localSetupShips = generateRandomFleet();
-    renderSetupGrid();
-    renderBattleshipUI();
   });
 
-  bsChallengeBtn?.addEventListener("click", async () => {
-    const peerUid = bsPeerSelect?.value;
-    if (!peerUid || !currentUser) return;
+  $("bs-challenge-btn")?.addEventListener("click", async () => {
+    const peerUid = $("bs-peer-select")?.value;
+    if (!peerUid || !currentUser) {
+      alert("Выберите соперника из списка!");
+      return;
+    }
     const battleId = getDmId(currentUser.uid, peerUid);
+    const senderName = getUserDisplayName(currentProfile, "Хомяк");
+    const peerName = getUserDisplayName(usersMap[peerUid], "Соперник");
+
     await set(ref(db, `battles/${battleId}`), {
       id: battleId,
       challenger: currentUser.uid,
@@ -968,37 +1059,43 @@ function initBattleship() {
     activeBattleId = battleId;
 
     const dmId = getDmId(currentUser.uid, peerUid);
-    const senderName = getUserDisplayName(currentProfile);
+    const now = Date.now();
     await push(ref(db, `dms/${dmId}/messages`), {
       type: "battle_invite",
       battleId,
       senderId: currentUser.uid,
       senderName,
       text: "🚢 Вызов в «Морской бой»!",
-      timestamp: Date.now()
+      timestamp: now
     });
     await update(ref(db, `userDms/${currentUser.uid}/${peerUid}`), {
+      peerName,
       lastMessage: "🚢 Вызов в «Морской бой»",
-      updatedAt: Date.now()
+      lastSenderId: currentUser.uid,
+      updatedAt: now
     });
     await update(ref(db, `userDms/${peerUid}/${currentUser.uid}`), {
+      peerName: senderName,
       lastMessage: "🚢 Вызов в «Морской бой»",
-      updatedAt: Date.now()
+      lastSenderId: currentUser.uid,
+      updatedAt: now
     });
 
     renderBattleshipUI();
   });
 
-  bsCancelWaitBtn?.addEventListener("click", async () => {
-    if (activeBattleId) await cancelOrDeclineBattle(activeBattleId);
+  $("bs-cancel-btn")?.addEventListener("click", async () => {
+    if (activeBattleId) {
+      await cancelOrDeclineBattle(activeBattleId);
+    }
   });
 
-  bsRandomBtn?.addEventListener("click", () => {
+  $("bs-random-btn")?.addEventListener("click", () => {
     localSetupShips = generateRandomFleet();
     renderSetupGrid();
   });
 
-  bsReadyBtn?.addEventListener("click", async () => {
+  $("bs-ready-btn")?.addEventListener("click", async () => {
     if (!currentUser) return;
     if (!activeBattleId) {
       const placingEntry = Object.entries(battlesMap).find(
@@ -1008,12 +1105,14 @@ function initBattleship() {
     }
 
     if (!activeBattleId || !battlesMap[activeBattleId]) {
-      alert("Сначала бросьте вызов другу или примите приглашение!");
+      alert("Сначала бросьте вызов другу или примите приглашение в чате!");
       return;
     }
 
     const battle = battlesMap[activeBattleId];
-    if (!localSetupShips.length) localSetupShips = generateRandomFleet();
+    if (!localSetupShips.length) {
+      localSetupShips = generateRandomFleet();
+    }
 
     await set(ref(db, `battles/${activeBattleId}/boards/${currentUser.uid}`), {
       ships: localSetupShips,
@@ -1037,13 +1136,19 @@ function initBattleship() {
     battlesMap = snap.val() || {};
     syncActiveBattle();
     renderBattleshipUI();
+    if (activeChat?.type === "dm") {
+      get(query(ref(db, `dms/${activeChat.id}/messages`), limitToLast(100))).then((mSnap) => {
+        if (mSnap.exists()) renderMessages(mSnap.val());
+      });
+    }
   });
 }
 
 function updateBattleshipPeerSelect() {
-  if (!bsPeerSelect || !currentUser) return;
-  const prevVal = bsPeerSelect.value;
-  bsPeerSelect.innerHTML = `<option value="">Выберите контакт...</option>`;
+  const select = $("bs-peer-select");
+  if (!select || !currentUser) return;
+  const prevVal = select.value;
+  select.innerHTML = `<option value="">Выберите контакт...</option>`;
 
   const candidateUids = new Set([...Object.keys(userDmsMap), ...Object.keys(usersMap)]);
   candidateUids.forEach((uid) => {
@@ -1052,18 +1157,18 @@ function updateBattleshipPeerSelect() {
     if (!u) return;
     const opt = document.createElement("option");
     opt.value = uid;
-    opt.textContent = getUserDisplayName(u);
-    bsPeerSelect.appendChild(opt);
+    opt.textContent = getUserDisplayName(u, uid.slice(0, 6));
+    select.appendChild(opt);
   });
 
-  if (prevVal) bsPeerSelect.value = prevVal;
+  if (prevVal) select.value = prevVal;
 }
 
 function syncActiveBattle() {
   if (!currentUser) return;
   if (activeBattleId && battlesMap[activeBattleId]) {
     const st = battlesMap[activeBattleId].status;
-    if (st === "pending" || st === "placing" || st === "playing") return;
+    if (st === "pending" || st === "placing" || st === "playing" || st === "finished") return;
   }
 
   const activeEntry = Object.entries(battlesMap).find(
@@ -1077,8 +1182,11 @@ function syncActiveBattle() {
 async function acceptBattle(battleId) {
   if (!battlesMap[battleId]) return;
   activeBattleId = battleId;
-  await update(ref(db, `battles/${battleId}`), { status: "placing" });
-  switchSidebarTab(2);
+  await update(ref(db, `battles/${battleId}`), {
+    status: "placing"
+  });
+  document.body.classList.remove("mobile-chat-open");
+  switchToOtherTab();
   renderBattleshipUI();
 }
 
@@ -1089,27 +1197,35 @@ async function cancelOrDeclineBattle(battleId) {
 }
 
 function renderSetupGrid() {
-  if (!bsSetupGridEl) return;
-  bsSetupGridEl.innerHTML = "";
+  const grid = $("bs-setup-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
   const shipCells = new Set(localSetupShips.flat());
 
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 10; c++) {
       const cell = document.createElement("div");
       cell.className = "bs-cell" + (shipCells.has(`${r},${c}`) ? " ship" : "");
-      bsSetupGridEl.appendChild(cell);
+      grid.appendChild(cell);
     }
   }
 }
 
 function renderBattleshipUI() {
-  if (!bsLobbyEl) return;
+  const lobbyEl = $("bs-lobby");
+  const waitingEl = $("bs-waiting");
+  const setupEl = $("bs-setup");
+  const playEl = $("bs-play");
+  const leaveBtn = $("bs-leave-btn");
+  const invitesEl = $("bs-invites-list");
 
-  if (bsInvitesListEl && currentUser) {
-    bsInvitesListEl.innerHTML = "";
+  if (!lobbyEl) return;
+
+  if (invitesEl && currentUser) {
+    invitesEl.innerHTML = "";
     Object.entries(battlesMap).forEach(([id, b]) => {
       if (b.opponent === currentUser.uid && b.status === "pending") {
-        const challengerName = getUserDisplayName(usersMap[b.challenger]);
+        const challengerName = getUserDisplayName(usersMap[b.challenger], "Друг");
         const div = document.createElement("div");
         div.className = "bs-invite-item";
         div.innerHTML = `
@@ -1119,47 +1235,53 @@ function renderBattleshipUI() {
             <button type="button" class="btn-secondary btn-small" data-in-decline="${id}">✕</button>
           </div>
         `;
-        bsInvitesListEl.appendChild(div);
+        invitesEl.appendChild(div);
       }
     });
 
-    bsInvitesListEl.querySelectorAll("[data-in-accept]").forEach((btn) => {
+    invitesEl.querySelectorAll("[data-in-accept]").forEach((btn) => {
       btn.addEventListener("click", () => acceptBattle(btn.dataset.inAccept));
     });
-    bsInvitesListEl.querySelectorAll("[data-in-decline]").forEach((btn) => {
+    invitesEl.querySelectorAll("[data-in-decline]").forEach((btn) => {
       btn.addEventListener("click", () => cancelOrDeclineBattle(btn.dataset.inDecline));
     });
   }
 
   const battle = activeBattleId ? battlesMap[activeBattleId] : null;
-  bsLobbyEl.classList.add("hidden");
-  bsWaitingEl?.classList.add("hidden");
-  bsSetupEl?.classList.add("hidden");
-  bsPlayEl?.classList.add("hidden");
+  lobbyEl.classList.add("hidden");
+  waitingEl?.classList.add("hidden");
+  setupEl?.classList.add("hidden");
+  playEl?.classList.add("hidden");
+  leaveBtn?.classList.add("hidden");
 
   if (!battle) {
-    bsLobbyEl.classList.remove("hidden");
+    lobbyEl.classList.remove("hidden");
     return;
   }
 
+  leaveBtn?.classList.remove("hidden");
+
   if (battle.status === "pending") {
-    bsWaitingEl?.classList.remove("hidden");
+    waitingEl?.classList.remove("hidden");
   } else if (battle.status === "placing") {
-    bsSetupEl?.classList.remove("hidden");
+    setupEl?.classList.remove("hidden");
     renderSetupGrid();
     const myBoard = battle.boards?.[currentUser.uid];
-    if (bsReadyBtn) {
-      bsReadyBtn.textContent = myBoard?.ready ? "⏳ Ждём соперника..." : "✅ Готов";
-      bsReadyBtn.disabled = Boolean(myBoard?.ready);
+    if ($("bs-ready-btn")) {
+      $("bs-ready-btn").textContent = myBoard?.ready ? "⏳ Ждём соперника..." : "✅ Готов";
+      $("bs-ready-btn").disabled = Boolean(myBoard?.ready);
     }
   } else if (battle.status === "playing" || battle.status === "finished") {
-    bsPlayEl?.classList.remove("hidden");
+    playEl?.classList.remove("hidden");
     renderPlayGrids(battle);
   }
 }
 
 function renderPlayGrids(battle) {
-  if (!bsEnemyGridEl || !bsOwnGridEl) return;
+  const banner = $("bs-turn-banner");
+  const enemyGrid = $("bs-enemy-grid");
+  const ownGrid = $("bs-own-grid");
+  if (!enemyGrid || !ownGrid) return;
 
   const otherUid = battle.challenger === currentUser.uid ? battle.opponent : battle.challenger;
   const myBoard = battle.boards?.[currentUser.uid] || { ships: [], hits: [], misses: [] };
@@ -1169,30 +1291,35 @@ function renderPlayGrids(battle) {
   const myHits = new Set(myBoard.hits || []);
   const myMisses = new Set(myBoard.misses || []);
 
+  const enemyShipsList = enemyBoard.ships || [];
   const enemyHits = new Set(enemyBoard.hits || []);
   const enemyMisses = new Set(enemyBoard.misses || []);
+  const enemySunkCells = new Set(
+    enemyShipsList.filter((ship) => ship.every((c) => enemyHits.has(c))).flat()
+  );
 
-  if (bsTurnBannerEl) {
-    bsTurnBannerEl.classList.remove("my-turn", "enemy-turn");
+  if (banner) {
+    banner.classList.remove("my-turn", "enemy-turn");
     if (battle.status === "finished") {
-      bsTurnBannerEl.textContent = battle.winner === currentUser.uid ? "🏆 Вы победили!" : "💥 Вы проиграли!";
-      bsTurnBannerEl.classList.add(battle.winner === currentUser.uid ? "my-turn" : "enemy-turn");
+      banner.textContent = battle.winner === currentUser.uid ? "🏆 Вы победили!" : "💥 Вы проиграли!";
+      banner.classList.add(battle.winner === currentUser.uid ? "my-turn" : "enemy-turn");
     } else if (battle.turn === currentUser.uid) {
-      bsTurnBannerEl.textContent = "🎯 Ваш ход! Стреляйте";
-      bsTurnBannerEl.classList.add("my-turn");
+      banner.textContent = "🎯 Ваш ход! Стреляйте";
+      banner.classList.add("my-turn");
     } else {
-      bsTurnBannerEl.textContent = "⏳ Ход соперника...";
-      bsTurnBannerEl.classList.add("enemy-turn");
+      banner.textContent = "⏳ Ход соперника...";
+      banner.classList.add("enemy-turn");
     }
   }
 
-  bsEnemyGridEl.innerHTML = "";
+  enemyGrid.innerHTML = "";
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 10; c++) {
       const key = `${r},${c}`;
       const cell = document.createElement("div");
       cell.className = "bs-cell";
-      if (enemyHits.has(key)) cell.classList.add("hit");
+      if (enemySunkCells.has(key)) cell.classList.add("sunk");
+      else if (enemyHits.has(key)) cell.classList.add("hit");
       else if (enemyMisses.has(key)) cell.classList.add("miss");
 
       if (
@@ -1204,11 +1331,11 @@ function renderPlayGrids(battle) {
         cell.classList.add("clickable");
         cell.addEventListener("click", () => handleShot(battle, otherUid, key));
       }
-      bsEnemyGridEl.appendChild(cell);
+      enemyGrid.appendChild(cell);
     }
   }
 
-  bsOwnGridEl.innerHTML = "";
+  ownGrid.innerHTML = "";
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 10; c++) {
       const key = `${r},${c}`;
@@ -1217,7 +1344,7 @@ function renderPlayGrids(battle) {
       if (myShips.has(key)) cell.classList.add("ship");
       if (myHits.has(key)) cell.classList.add("hit");
       else if (myMisses.has(key)) cell.classList.add("miss");
-      bsOwnGridEl.appendChild(cell);
+      ownGrid.appendChild(cell);
     }
   }
 }
@@ -1272,24 +1399,21 @@ async function handleShot(battle, otherUid, key) {
 
 // ==================== FRUIT MERGE MINI-GAME ====================
 function initFruitGame() {
-  const canvas = document.getElementById("fruit-canvas");
+  const canvas = $("fruit-canvas");
   if (!canvas || canvas.dataset.init) return;
   canvas.dataset.init = "1";
   const ctx = canvas.getContext("2d");
-
-  const fruitCard = canvas.closest(".game-card");
-  const strongEls = fruitCard ? Array.from(fruitCard.querySelectorAll("strong")) : [];
-  const scoreEl = strongEls[0];
-  const nextEl = strongEls[1];
-  const restartBtn = fruitCard ? findBtnByText(fruitCard, "Заново") : null;
+  const scoreEl = $("game-score");
+  const nextEl = $("next-fruit-label");
+  const restartBtn = $("restart-game-btn");
 
   const FRUITS = [
-    { r: 12, color: "#ff6b6b", emoji: "🍒", score: 2 },
-    { r: 17, color: "#ffa94d", emoji: "🍊", score: 4 },
-    { r: 23, color: "#ffd43b", emoji: "🍋", score: 8 },
-    { r: 30, color: "#69db7c", emoji: "🍏", score: 16 },
-    { r: 38, color: "#4dabf7", emoji: "🫐", score: 32 },
-    { r: 47, color: "#9775fa", emoji: "🍇", score: 64 }
+    { r: 13, emoji: "🫐", color: "#818cf8", score: 2 },
+    { r: 18, emoji: "🍒", color: "#f87171", score: 4 },
+    { r: 24, emoji: "🍊", color: "#fb923c", score: 8 },
+    { r: 31, emoji: "🍎", color: "#ef4444", score: 16 },
+    { r: 39, emoji: "🍑", color: "#f472b6", score: 32 },
+    { r: 48, emoji: "🍉", color: "#4ade80", score: 64 }
   ];
 
   let balls = [];
@@ -1297,38 +1421,57 @@ function initFruitGame() {
   let nextLevel = 0;
   let dropX = canvas.width / 2;
 
+  function updateNextLabel() {
+    if (nextEl) nextEl.textContent = FRUITS[nextLevel].emoji;
+  }
+
   function resetGame() {
     balls = [];
     score = 0;
     nextLevel = Math.floor(Math.random() * 3);
     if (scoreEl) scoreEl.textContent = "0";
-    if (nextEl) nextEl.textContent = FRUITS[nextLevel].emoji;
+    updateNextLabel();
   }
 
   restartBtn?.addEventListener("click", resetGame);
 
-  canvas.addEventListener("mousemove", (e) => {
+  function setDropPos(clientX) {
     const rect = canvas.getBoundingClientRect();
-    dropX = Math.max(20, Math.min(canvas.width - 20, e.clientX - rect.left));
-  });
+    const scaleX = canvas.width / rect.width;
+    const x = (clientX - rect.left) * scaleX;
+    dropX = Math.max(20, Math.min(canvas.width - 20, x));
+  }
 
-  canvas.addEventListener("click", (e) => {
-    const rect = canvas.getBoundingClientRect();
-    dropX = Math.max(20, Math.min(canvas.width - 20, e.clientX - rect.left));
+  function dropFruit() {
     const f = FRUITS[nextLevel];
     balls.push({ x: dropX, y: f.r + 6, vx: 0, vy: 0, level: nextLevel, r: f.r });
     nextLevel = Math.floor(Math.random() * 3);
-    if (nextEl) nextEl.textContent = FRUITS[nextLevel].emoji;
+    updateNextLabel();
+  }
+
+  canvas.addEventListener("mousemove", (e) => setDropPos(e.clientX));
+  canvas.addEventListener("click", (e) => {
+    setDropPos(e.clientX);
+    dropFruit();
+  });
+  canvas.addEventListener("touchmove", (e) => {
+    if (e.touches[0]) setDropPos(e.touches[0].clientX);
+  }, { passive: true });
+  canvas.addEventListener("touchend", (e) => {
+    if (e.changedTouches[0]) setDropPos(e.changedTouches[0].clientX);
+    dropFruit();
   });
 
   function step() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    ctx.strokeStyle = "rgba(255, 122, 0, 0.35)";
+    ctx.strokeStyle = "rgba(249, 115, 22, 0.35)";
+    ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(dropX, 0);
     ctx.lineTo(dropX, canvas.height);
     ctx.stroke();
+    ctx.setLineDash([]);
 
     for (let i = 0; i < balls.length; i++) {
       const b = balls[i];
@@ -1337,9 +1480,9 @@ function initFruitGame() {
       b.y += b.vy;
       b.vx *= 0.99;
 
-      if (b.x - b.r < 0) { b.x = b.r; b.vx *= -0.5; }
-      if (b.x + b.r > canvas.width) { b.x = canvas.width - b.r; b.vx *= -0.5; }
-      if (b.y + b.r > canvas.height) { b.y = canvas.height - b.r; b.vy *= -0.3; }
+      if (b.x - b.r < 0) { b.x = b.r; b.vx *= -0.4; }
+      if (b.x + b.r > canvas.width) { b.x = canvas.width - b.r; b.vx *= -0.4; }
+      if (b.y + b.r > canvas.height) { b.y = canvas.height - b.r; b.vy *= -0.25; }
     }
 
     for (let i = 0; i < balls.length; i++) {
@@ -1375,13 +1518,19 @@ function initFruitGame() {
     }
 
     balls.forEach((b) => {
+      const f = FRUITS[b.level];
       ctx.beginPath();
       ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-      ctx.fillStyle = FRUITS[b.level].color;
+      ctx.fillStyle = f.color;
       ctx.fill();
       ctx.strokeStyle = "#fff";
       ctx.lineWidth = 2;
       ctx.stroke();
+
+      ctx.font = `${Math.round(b.r * 1.1)}px serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(f.emoji, b.x, b.y + 1);
     });
 
     requestAnimationFrame(step);
