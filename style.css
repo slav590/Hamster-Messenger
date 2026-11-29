@@ -1,3 +1,4 @@
+/* === СТИЛИ ИЗ ВАШЕГО ОБРАЗЦА (1 В 1) === */
 :root {
   --bg-main: #fff7ed;
   --bg-panel: #fff;
@@ -54,7 +55,7 @@ input, select, textarea {
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
-#auth-overlay, #auth-screen {
+#auth-screen, #auth-overlay {
   height: 100dvh;
   display: flex;
   align-items: center;
@@ -132,7 +133,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .error-msg { color: var(--danger); font-size: 13px; margin-top: 10px; text-align: center; min-height: 18px; }
 .db-warning { background: #fef2f2; color: var(--danger); border: 1px solid #fecaca; border-radius: 10px; padding: 8px 10px; font-size: 12px; line-height: 1.35; }
 
-#app-container, #app-screen { height: 100dvh; width: 100%; display: flex; overflow: hidden; }
+#app-screen, #app-container { height: 100dvh; width: 100%; display: flex; overflow: hidden; }
 
 .sidebar {
   width: 340px;
@@ -178,7 +179,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .avatar img, .chat-item-avatar img { width: 100%; height: 100%; object-fit: cover; object-position: center; border-radius: 50%; display: block; }
 
 .user-meta { min-width: 0; }
-.user-name { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-name, #my-nick { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .user-status { font-size: 12px; opacity: .9; }
 .logout-btn { background: rgba(255, 255, 255, .2); color: #fff; padding: 7px 11px; font-size: 13px; }
 .logout-btn.muted { opacity: .5; }
@@ -235,8 +236,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .back-btn { display: none; background: var(--bg-soft); color: var(--text-main); width: 36px; height: 36px; border-radius: 10px; font-size: 18px; align-items: center; justify-content: center; flex-shrink: 0; }
 .chat-title-wrap { min-width: 0; }
 .chat-title { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-subtitle { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-subtitle.typing-active { color: var(--accent-dark); font-weight: 700; animation: pulseTyping 1.2s infinite; }
+.chat-subtitle, #chat-status { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-subtitle.typing-active, #chat-status.typing-active { color: var(--accent-dark); font-weight: 700; animation: pulseTyping 1.2s infinite; }
 
 @keyframes pulseTyping {
   0%, 100% { opacity: 1; }
@@ -245,7 +246,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
 .chat-header-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
-.messages-box { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.messages-box, #messages-container { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .msg-row { display: flex; flex-direction: column; max-width: 78%; position: relative; }
 .msg-row.own, .msg-row.me { align-self: flex-end; align-items: flex-end; }
 .msg-row.other, .msg-row.them { align-self: flex-start; align-items: flex-start; }
@@ -344,7 +345,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .reply-preview-text { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reply-cancel-btn { background: transparent; color: var(--text-muted); font-size: 16px; padding: 4px 8px; }
 
-.chat-input-bar {
+.chat-input-bar, #message-form {
   padding: 10px 14px;
   background: var(--bg-panel);
   border-top: 1px solid var(--border);
@@ -353,7 +354,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   align-items: flex-end;
   flex-shrink: 0;
 }
-.chat-input-bar textarea {
+.chat-input-bar textarea, #message-input {
   flex: 1;
   resize: none;
   overflow-y: auto;
@@ -361,71 +362,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   max-height: 120px;
   line-height: 1.35;
 }
-.attach-btn, .sticker-btn { background: var(--bg-soft); color: var(--text-main); width: 42px; height: 42px; font-size: 19px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; padding: 0; }
+.attach-btn, .sticker-btn { background: var(--bg-soft); color: var(--text-main); width: 42px; height: 42px; font-size: 19px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .attach-btn:hover, .sticker-btn:hover { background: var(--bg-hover); }
-.send-btn { background: var(--accent); color: #fff; padding: 0 18px; height: 42px; font-size: 15px; flex-shrink: 0; width: auto; margin-top: 0; }
-.send-btn:hover { background: var(--accent-dark); }
-
-/* === СТИКЕРЫ === */
-.sticker-picker {
-  background: var(--bg-panel);
-  border-top: 1px solid var(--border);
-  padding: 10px 14px;
-  max-height: 220px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.sticker-picker-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-.sticker-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
-  gap: 8px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-.sticker-item {
-  background: var(--bg-main);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 6px;
-  aspect-ratio: 1 / 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.sticker-item:hover {
-  background: var(--bg-soft);
-  border-color: var(--accent);
-}
-.sticker-item img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-.msg-bubble.sticker-bubble {
-  background: transparent !important;
-  padding: 4px;
-  box-shadow: none;
-}
-.chat-sticker-img {
-  width: 140px;
-  height: 140px;
-  object-fit: contain;
-  display: block;
-}
-.msg-row.own .sticker-bubble .msg-time,
-.msg-row.me .sticker-bubble .msg-time {
-  color: var(--text-muted);
-}
+.send-btn, #message-form .btn-primary { width: auto; margin-top: 0; background: var(--accent); color: #fff; padding: 0 18px; height: 42px; font-size: 15px; flex-shrink: 0; }
+.send-btn:hover, #message-form .btn-primary:hover { background: var(--accent-dark); }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(67, 20, 7, .45); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100; }
 .modal-card { background: var(--bg-panel); width: 100%; max-width: 400px; border-radius: 20px; padding: 22px; box-shadow: var(--shadow); border: 1px solid var(--border); }
@@ -461,6 +401,75 @@ canvas#fruit-canvas { display: block; max-width: 100%; cursor: pointer; }
 
 .lightbox-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; cursor: zoom-out; }
 .lightbox-backdrop img { max-width: 95vw; max-height: 90dvh; border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+
+/* === СТИКЕРЫ === */
+.sticker-picker {
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  padding: 10px 14px;
+  max-height: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sticker-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.sticker-item {
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 6px;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sticker-item:hover {
+  background: var(--bg-soft);
+  border-color: var(--accent);
+}
+
+.sticker-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.msg-bubble.sticker-bubble {
+  background: transparent !important;
+  padding: 4px;
+  box-shadow: none;
+}
+
+.chat-sticker-img {
+  width: 140px;
+  height: 140px;
+  object-fit: contain;
+  display: block;
+}
+
+.msg-row.own .sticker-bubble .msg-time,
+.msg-row.me .sticker-bubble .msg-time {
+  color: var(--text-muted);
+}
 
 /* === МОРСКОЙ БОЙ === */
 .bs-section {
@@ -631,11 +640,11 @@ canvas#fruit-canvas { display: block; max-width: 100%; cursor: pointer; }
   font-weight: 700;
   font-size: 14px;
 }
-.battle-chat-status, .battle-card-sub, .battle-card-status {
+.battle-card-sub, .battle-card-status {
   font-size: 12px;
   color: var(--text-muted);
 }
-.battle-chat-btns, .battle-chat-actions, .battle-card-actions {
+.battle-chat-btns, .battle-card-actions {
   display: flex;
   gap: 6px;
 }
