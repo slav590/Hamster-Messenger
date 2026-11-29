@@ -42,7 +42,7 @@ button {
 }
 button:active { transform: scale(.98); }
 
-input, select {
+input {
   font-size: 16px;
   border: 1.5px solid var(--border);
   border-radius: 12px;
@@ -52,7 +52,7 @@ input, select {
   color: var(--text-main);
   width: 100%;
 }
-input:focus, select:focus { border-color: var(--accent); }
+input:focus { border-color: var(--accent); }
 
 #auth-screen {
   height: 100dvh;
@@ -366,6 +366,258 @@ input:focus, select:focus { border-color: var(--accent); }
 canvas#fruit-canvas { display: block; max-width: 100%; cursor: pointer; }
 .game-legend { font-size: 12px; color: var(--text-muted); text-align: center; line-height: 1.4; }
 
+/* === Морской бой === */
+.bs-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bs-select {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 14px;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--text-main);
+  outline: none;
+  cursor: pointer;
+}
+.bs-select:focus { border-color: var(--accent); }
+
+.bs-invites {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.bs-invite-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.bs-invite-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+.bs-invite-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bs-btn-accept {
+  background: var(--success);
+  color: #fff;
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.bs-btn-decline {
+  background: var(--bg-soft);
+  color: var(--danger);
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.bs-waiting-box {
+  text-align: center;
+  padding: 12px 8px;
+  background: var(--bg-main);
+  border-radius: 12px;
+  border: 1px dashed var(--accent);
+  font-size: 13px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.bs-turn-banner {
+  width: 100%;
+  text-align: center;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  background: var(--bg-soft);
+  color: var(--text-main);
+}
+.bs-turn-banner.my-turn {
+  background: var(--accent);
+  color: #fff;
+}
+.bs-turn-banner.win {
+  background: var(--success);
+  color: #fff;
+}
+.bs-turn-banner.lose {
+  background: var(--danger);
+  color: #fff;
+}
+
+.bs-grid-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.4px;
+  text-align: center;
+}
+
+.bs-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  width: 100%;
+  max-width: 270px;
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  padding: 4px;
+  background: #fed7aa;
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  user-select: none;
+}
+
+.bs-grid.bs-grid-small {
+  max-width: 210px;
+  opacity: 0.92;
+}
+
+.bs-cell {
+  background: #fffaf5;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s, transform 0.08s;
+  aspect-ratio: 1 / 1;
+}
+.bs-cell:hover {
+  background: var(--bg-hover);
+}
+.bs-grid.disabled .bs-cell {
+  cursor: default;
+}
+.bs-grid.disabled .bs-cell:hover {
+  background: #fffaf5;
+}
+
+.bs-cell.ship {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-dark);
+}
+.bs-cell.miss {
+  background: #e0f2fe;
+  color: #0284c7;
+}
+.bs-cell.miss::after {
+  content: "•";
+  font-size: 16px;
+  line-height: 1;
+}
+.bs-cell.hit {
+  background: #fee2e2;
+  color: var(--danger);
+}
+.bs-cell.hit::after {
+  content: "✕";
+  font-size: 13px;
+  line-height: 1;
+}
+.bs-cell.sunk {
+  background: var(--danger);
+  color: #fff;
+}
+.bs-cell.sunk::after {
+  content: "✕";
+  font-size: 13px;
+  line-height: 1;
+}
+
+.bs-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  width: 100%;
+}
+.bs-controls .btn-primary {
+  margin-top: 0;
+  padding: 9px 10px;
+  font-size: 13px;
+}
+.bs-controls .btn-secondary {
+  padding: 9px 10px;
+  font-size: 13px;
+}
+
+/* === Карточка вызова на Морской бой прямо в чате === */
+.battle-chat-card {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text-main);
+  border: 1.5px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 210px;
+}
+.battle-chat-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--accent-dark);
+}
+.battle-chat-status {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.battle-chat-actions {
+  display: flex;
+  gap: 6px;
+}
+.battle-chat-accept {
+  flex: 1;
+  background: var(--success);
+  color: #fff;
+  padding: 7px 10px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.battle-chat-decline {
+  background: var(--bg-soft);
+  color: var(--danger);
+  padding: 7px 10px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.battle-chat-open {
+  width: 100%;
+  background: var(--accent);
+  color: #fff;
+  padding: 7px 10px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+
 .donate-btn {
   display: flex;
   align-items: center;
@@ -387,180 +639,6 @@ canvas#fruit-canvas { display: block; max-width: 100%; cursor: pointer; }
 
 .lightbox-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; cursor: zoom-out; }
 .lightbox-backdrop img { max-width: 95vw; max-height: 90dvh; border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
-
-/* === МОРСКОЙ БОЙ === */
-.bs-section {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.bs-select {
-  font-size: 14px;
-  padding: 8px 12px;
-}
-
-.bs-invites-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.bs-invite-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: var(--bg-soft);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 13px;
-}
-
-.bs-invite-actions {
-  display: flex;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.bs-accept-btn {
-  background: var(--success);
-  color: #fff;
-  padding: 5px 10px;
-  font-size: 12px;
-  border-radius: 8px;
-}
-
-.bs-decline-btn {
-  background: var(--danger);
-  color: #fff;
-  padding: 5px 8px;
-  font-size: 12px;
-  border-radius: 8px;
-}
-
-.bs-turn-banner {
-  width: 100%;
-  text-align: center;
-  padding: 7px 10px;
-  border-radius: 10px;
-  font-weight: 700;
-  font-size: 13px;
-  background: var(--bg-soft);
-  color: var(--text-main);
-}
-.bs-turn-banner.my-turn {
-  background: #dcfce7;
-  color: #15803d;
-  border: 1px solid #86efac;
-}
-.bs-turn-banner.win {
-  background: var(--accent);
-  color: #fff;
-}
-
-.bs-board-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.bs-grid {
-  display: grid;
-  grid-template-columns: repeat(10, 1fr);
-  width: 100%;
-  max-width: 270px;
-  aspect-ratio: 1 / 1;
-  margin: 0 auto;
-  border: 2px solid var(--accent);
-  border-radius: 8px;
-  overflow: hidden;
-  background: #fffaf5;
-}
-
-.bs-grid-small {
-  max-width: 210px;
-}
-
-.bs-cell {
-  border: 1px solid #fed7aa;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
-  user-select: none;
-  cursor: pointer;
-  background: #fff;
-}
-
-.bs-grid.enemy .bs-cell:hover:not(.hit):not(.miss) {
-  background: var(--bg-soft);
-}
-
-.bs-cell.ship {
-  background: var(--accent);
-  border-color: var(--accent-dark);
-}
-
-.bs-cell.miss {
-  background: #e0f2fe;
-  color: #0284c7;
-  cursor: default;
-}
-.bs-cell.miss::after {
-  content: "•";
-  font-size: 16px;
-}
-
-.bs-cell.hit {
-  background: #fee2e2;
-  color: var(--danger);
-  cursor: default;
-}
-.bs-cell.hit::after {
-  content: "✕";
-}
-
-.bs-cell.sunk {
-  background: #dc2626;
-  color: #fff;
-  cursor: default;
-}
-.bs-cell.sunk::after {
-  content: "✕";
-}
-
-.bs-actions-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  width: 100%;
-}
-
-/* Карточка вызова прямо в диалоге */
-.battle-chat-card {
-  margin-top: 6px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.92);
-  color: var(--text-main);
-  border: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.battle-chat-title {
-  font-weight: 700;
-  font-size: 14px;
-}
-.battle-chat-btns {
-  display: flex;
-  gap: 6px;
-}
 
 @media (max-width: 768px) {
   .sidebar { width: 100%; }
