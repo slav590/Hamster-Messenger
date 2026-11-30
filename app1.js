@@ -32,72 +32,43 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getDatabase(app);
+const auth = getAuth(app);
+const db = getDatabase(app);
 
-export const state = {
-  currentUser: null,
-  allUsers: {},
-  userDmsMap: {},
-  savedRooms: [],
-  activeChat: null,
-  lastRenderedMsgs: [],
-  allBattles: {},
-  currentBattleId: null,
-  draftFleet: []
-};
-
+let currentUser = null;
 let isRegisterMode = false;
+let allUsers = {};
+let userDmsMap = {};
+let savedRooms = [];
+let activeChat = null;
 let currentMessagesRef = null;
 let usersUnsubscribe = null;
 let dmsUnsubscribe = null;
-let battlesUnsubscribe = null;
+
 let replyToDraft = null;
 let lastNotifiedTs = Date.now();
 let deferredInstallPrompt = null;
 let swRegistration = null;
 let availableStickers = [];
+let lastRenderedMsgs = [];
 
-const hooks = {
-  onGamesTabOpen: null,
+const gameHooks = {
+  onLogin: null,
+  onLogout: null,
+  onOpenOtherTab: null,
   onUsersOrDmsUpdated: null,
-  onBattlesUpdated: null,
-  onAcceptBattleInvite: null
+  buildChatBattleCard: null
 };
 
-export function registerGameHooks(newHooks) {
-  Object.assign(hooks, newHooks);
+export function registerGamesHooks(hooks) {
+  Object.assign(gameHooks, hooks);
 }
 
-// ==========================================
-// УТИЛИТЫ И УВЕДОМЛЕНИЯ
-// ==========================================
-
-const dbWarning = document.getElementById("db-warning");
-
-export function showDbWarning(text) {
-  if (!dbWarning) return;
-  dbWarning.textContent = text;
-  dbWarning.classList.remove("hidden");
+export function getState() {
+  return { currentUser, allUsers, userDmsMap, activeChat };
 }
 
-export function clearDbWarning() {
-  if (!dbWarning) return;
-  dbWarning.textContent = "";
-  dbWarning.classList.add("hidden");
-}
-
-export function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-export function getDmId(uid1, uid2) {
-  return [uid1, uid2].sort().join("_");
-}
+export { db, ref, set, update, get, push, remove, onValue, off };
 
 // ==========================================
 // SERVICE WORKER И PWA
@@ -167,11 +138,13 @@ async function triggerPushNotification(title, body) {
     } else {
       new Notification(title, { body });
     }
-  } catch {}
+  } catch {
+    // Игнорируем ограничения платформы
+  }
 }
 
 // ==========================================
-// АВТОЗАГРУЗКА СТИКЕРОВ ДЛЯ GITHUB PAGES
+// АВТОЗАГРУЗКА СТИКЕРОВ ИЗ ПАПКИ /stickers
 // ==========================================
 
 function checkImageExists(url) {
@@ -183,11 +156,11 @@ function checkImageExists(url) {
   });
 }
 
-function getGitHubRepoInfo() {
+function detectGitHubRepoInfo() {
   const host = window.location.hostname;
   const pathParts = window.location.pathname.split("/").filter(Boolean);
   if (host.endsWith(".github.io")) {
-    const owner = host.replace(".github.io", "");
+    const owner = host.replace(/\.github\.io$/, "");
     const repo = pathParts.length > 0 ? pathParts[0] : `${owner}.github.io`;
     return { owner, repo };
   }
@@ -197,18 +170,18 @@ function getGitHubRepoInfo() {
 async function discoverStickers() {
   const found = new Set();
 
-  // 1. GitHub Contents API (автоматически читает любые имена PNG в папке stickers/ на GitHub Pages)
-  const gh = getGitHubRepoInfo();
+  // 1. GitHub Contents API (для GitHub Pages читает любые имена PNG в папке stickers)
+  const gh = detectGitHubRepoInfo();
   if (gh) {
     try {
       const apiUrl = `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/stickers`;
       const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github.v3+json" } });
       if (res.ok) {
-        const files = await res.json();
-        if (Array.isArray(files)) {
-          files.forEach((f) => {
-            if (f && f.type === "file" && typeof f.name === "string" && f.name.toLowerCase().endsWith(".png")) {
-              found.add(`./stickers/${encodeURIComponent(f.name)}`);
+        const items = await res.json();
+        if (Array.isArray(items)) {
+          items.forEach((item) => {
+            if (item && item.type === "file" && /\.png$/i.test(item.name)) {
+              found.add(`./stickers/${encodeURIComponent(item.name)}`);
             }
           });
         }
@@ -216,7 +189,7 @@ async function discoverStickers() {
     } catch {}
   }
 
-  // 2. Попытка прочитать stickers/manifest.json (запасной вариант)
+  // 2. Попытка прочитать stickers/manifest.json
   if (found.size === 0) {
     try {
       const res = await fetch("./stickers/manifest.json", { cache: "no-store" });
@@ -233,7 +206,28 @@ async function discoverStickers() {
     } catch {}
   }
 
-  // 3. Зондирование нумерованных PNG (1.png..60.png, sticker1.png..30.png) для локального запуска
+  // 3. Попытка распарсить индекс директории ./stickers/
+  if (found.size === 0) {
+    try {
+      const res = await fetch("./stickers/", { cache: "no-store" });
+      if (res.ok) {
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("text/html")) {
+          const html = await res.text();
+          const doc = new DOMParser().parseFromString(html, "text/html");
+          doc.querySelectorAll("a[href]").forEach((a) => {
+            const href = a.getAttribute("href") || "";
+            if (/\.png(\?.*)?$/i.test(href)) {
+              const clean = href.split("?")[0].split("/").pop();
+              if (clean) found.add(`./stickers/${clean}`);
+            }
+          });
+        }
+      }
+    } catch {}
+  }
+
+  // 4. Зондирование стандартных имён (1.png..60.png, sticker1.png..30.png)
   if (found.size === 0) {
     const candidates = [];
     for (let i = 1; i <= 60; i++) candidates.push(`./stickers/${i}.png`);
@@ -279,7 +273,7 @@ function initStickerPickerUI() {
   form.parentElement.insertBefore(popover, form);
 
   stickerToggleBtn.addEventListener("click", () => {
-    if (!state.activeChat || !state.currentUser) return;
+    if (!activeChat || !currentUser) return;
     popover.classList.toggle("hidden");
     if (!popover.classList.contains("hidden") && availableStickers.length === 0) {
       discoverStickers();
@@ -311,12 +305,10 @@ function renderStickerPickerGrid() {
 }
 
 async function sendStickerMessage(stickerUrl) {
-  if (!state.activeChat || !state.currentUser) return;
-  const author =
-    state.currentUser.displayName ||
-    (state.currentUser.email ? state.currentUser.email.split("@")[0] : "Хомяк");
+  if (!activeChat || !currentUser) return;
+  const author = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
   const payload = {
-    uid: state.currentUser.uid,
+    uid: currentUser.uid,
     author,
     sticker: stickerUrl,
     ts: Date.now()
@@ -326,7 +318,7 @@ async function sendStickerMessage(stickerUrl) {
     clearReplyDraft();
   }
   try {
-    await push(ref(db, state.activeChat.dbPath), payload);
+    await push(ref(db, activeChat.dbPath), payload);
   } catch (err) {
     showDbWarning("Не удалось отправить стикер: " + err.message);
   }
@@ -346,6 +338,19 @@ const tabRegister = document.getElementById("tab-register");
 const nickGroup = document.getElementById("nick-group");
 const authSubmit = document.getElementById("auth-submit");
 const authError = document.getElementById("auth-error");
+const dbWarning = document.getElementById("db-warning");
+
+export function showDbWarning(text) {
+  if (!dbWarning) return;
+  dbWarning.textContent = text;
+  dbWarning.classList.remove("hidden");
+}
+
+function clearDbWarning() {
+  if (!dbWarning) return;
+  dbWarning.textContent = "";
+  dbWarning.classList.add("hidden");
+}
 
 tabLogin.addEventListener("click", () => {
   isRegisterMode = false;
@@ -420,7 +425,7 @@ document.getElementById("logout-btn").addEventListener("click", () => {
 
 onAuthStateChanged(auth, async (user) => {
   if (user) {
-    state.currentUser = user;
+    currentUser = user;
     clearDbWarning();
     const displayNick = user.displayName || (user.email ? user.email.split("@")[0] : "Хомяк");
     document.getElementById("my-name").textContent = displayNick;
@@ -432,7 +437,7 @@ onAuthStateChanged(auth, async (user) => {
     loadSavedRooms();
     listenUsers();
     listenUserDms();
-    listenBattles();
+    if (gameHooks.onLogin) gameHooks.onLogin(user);
 
     update(ref(db, `users/${user.uid}`), {
       uid: user.uid,
@@ -451,7 +456,7 @@ onAuthStateChanged(auth, async (user) => {
       })
       .catch(() => {});
   } else {
-    state.currentUser = null;
+    currentUser = null;
     if (currentMessagesRef) {
       off(currentMessagesRef);
       currentMessagesRef = null;
@@ -464,13 +469,8 @@ onAuthStateChanged(auth, async (user) => {
       dmsUnsubscribe();
       dmsUnsubscribe = null;
     }
-    if (battlesUnsubscribe) {
-      battlesUnsubscribe();
-      battlesUnsubscribe = null;
-    }
-    state.activeChat = null;
-    state.allBattles = {};
-    state.currentBattleId = null;
+    if (gameHooks.onLogout) gameHooks.onLogout();
+    activeChat = null;
     clearReplyDraft();
     document.body.classList.remove("mobile-chat-open");
     appScreen.classList.add("hidden");
@@ -485,7 +485,7 @@ myAvatarEl.addEventListener("click", () => avatarInput.click());
 
 avatarInput.addEventListener("change", (e) => {
   const file = e.target.files?.[0];
-  if (!file || !state.currentUser) return;
+  if (!file || !currentUser) return;
   const reader = new FileReader();
   reader.onload = (ev) => {
     const img = new Image();
@@ -500,7 +500,7 @@ avatarInput.addEventListener("change", (e) => {
       ctx.drawImage(img, sx, sy, size, size, 0, 0, 160, 160);
       const dataUrl = c.toDataURL("image/jpeg", 0.78);
       try {
-        await update(ref(db, `users/${state.currentUser.uid}`), { avatar: dataUrl });
+        await update(ref(db, `users/${currentUser.uid}`), { avatar: dataUrl });
         myAvatarEl.innerHTML = `<img src="${dataUrl}" alt="ava" />`;
       } catch (err) {
         showDbWarning("Не удалось сохранить аватар: " + err.message);
@@ -522,8 +522,8 @@ export function switchSidebarTab(target) {
   document.getElementById("pane-dms").classList.toggle("hidden", target !== "dms");
   document.getElementById("pane-rooms").classList.toggle("hidden", target !== "rooms");
   document.getElementById("pane-other").classList.toggle("hidden", target !== "other");
-  if (target === "other" && hooks.onGamesTabOpen) {
-    hooks.onGamesTabOpen();
+  if (target === "other" && gameHooks.onOpenOtherTab) {
+    gameHooks.onOpenOtherTab();
   }
 }
 
@@ -536,9 +536,9 @@ function listenUsers() {
   usersUnsubscribe = onValue(
     ref(db, "users"),
     (snap) => {
-      state.allUsers = snap.val() || {};
+      allUsers = snap.val() || {};
       renderUserSearch();
-      if (hooks.onUsersOrDmsUpdated) hooks.onUsersOrDmsUpdated();
+      if (gameHooks.onUsersOrDmsUpdated) gameHooks.onUsersOrDmsUpdated();
     },
     (err) => {
       showDbWarning("Поиск по никам заблокирован правилами Firebase (users): " + err.message);
@@ -562,20 +562,20 @@ function renderUserSearch() {
   const list = document.getElementById("search-results");
   list.innerHTML = "";
 
-  if (!q || !state.currentUser) {
+  if (!q) {
     wrap.classList.add("hidden");
     return;
   }
 
   wrap.classList.remove("hidden");
-  const matches = Object.entries(state.allUsers)
+  const matches = Object.entries(allUsers)
     .map(([key, val]) => {
       const obj = val && typeof val === "object" ? val : {};
       const uid = obj.uid || key;
       const nick = obj.nick || (obj.email ? obj.email.split("@")[0] : "");
       return { ...obj, uid, nick };
     })
-    .filter((u) => u.uid && u.uid !== state.currentUser.uid && u.nick && u.nick.toLowerCase().includes(q));
+    .filter((u) => u.uid && u.uid !== currentUser.uid && u.nick && u.nick.toLowerCase().includes(q));
 
   if (matches.length === 0) {
     list.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px;">Никого не найдено</div>`;
@@ -601,15 +601,17 @@ function renderUserSearch() {
   });
 }
 
+export function getDmId(uid1, uid2) {
+  return [uid1, uid2].sort().join("_");
+}
+
 async function openDmChat(peerUser) {
   const peerUid = peerUser.uid;
   const peerNick = peerUser.nick || "Собеседник";
-  if (!peerUid || !state.currentUser) return;
+  if (!peerUid) return;
 
-  const dmId = getDmId(state.currentUser.uid, peerUid);
-  const myNick =
-    state.currentUser.displayName ||
-    (state.currentUser.email ? state.currentUser.email.split("@")[0] : "Хомяк");
+  const dmId = getDmId(currentUser.uid, peerUid);
+  const myNick = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
 
   activateChat({
     type: "dm",
@@ -621,7 +623,7 @@ async function openDmChat(peerUser) {
   });
 
   try {
-    await set(ref(db, `userDms/${state.currentUser.uid}/${dmId}`), {
+    await set(ref(db, `userDms/${currentUser.uid}/${dmId}`), {
       dmId,
       peerUid,
       peerNick,
@@ -630,7 +632,7 @@ async function openDmChat(peerUser) {
 
     await set(ref(db, `userDms/${peerUid}/${dmId}`), {
       dmId,
-      peerUid: state.currentUser.uid,
+      peerUid: currentUser.uid,
       peerNick: myNick,
       updatedAt: Date.now()
     });
@@ -642,13 +644,13 @@ async function openDmChat(peerUser) {
 function listenUserDms() {
   if (dmsUnsubscribe) dmsUnsubscribe();
   dmsUnsubscribe = onValue(
-    ref(db, `userDms/${state.currentUser.uid}`),
+    ref(db, `userDms/${currentUser.uid}`),
     (snap) => {
-      state.userDmsMap = snap.val() || {};
-      if (hooks.onUsersOrDmsUpdated) hooks.onUsersOrDmsUpdated();
+      userDmsMap = snap.val() || {};
+      if (gameHooks.onUsersOrDmsUpdated) gameHooks.onUsersOrDmsUpdated();
       const dmList = document.getElementById("dm-list");
       dmList.innerHTML = "";
-      const items = Object.values(state.userDmsMap).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const items = Object.values(userDmsMap).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
       if (items.length === 0) {
         dmList.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px;">Пока нет личных чатов. Найдите друга через поиск выше.</div>`;
@@ -656,9 +658,9 @@ function listenUserDms() {
       }
 
       items.forEach((dm) => {
-        const peerProfile = state.allUsers[dm.peerUid] || {};
+        const peerProfile = allUsers[dm.peerUid] || {};
         const item = document.createElement("div");
-        item.className = "chat-item" + (state.activeChat && state.activeChat.id === dm.dmId ? " active" : "");
+        item.className = "chat-item" + (activeChat && activeChat.id === dm.dmId ? " active" : "");
         item.innerHTML = `
           <div class="chat-item-avatar">${renderAvatarContent(dm.peerNick, peerProfile.avatar)}</div>
           <div class="chat-item-info">
@@ -738,9 +740,9 @@ document.getElementById("room-form").addEventListener("submit", async (e) => {
   const roomId = await computeRoomHash(name, key1, key2);
   const roomObj = { roomId, name, key1, key2 };
 
-  state.savedRooms = state.savedRooms.filter((r) => r.roomId !== roomId);
-  state.savedRooms.unshift(roomObj);
-  localStorage.setItem(`hamster_rooms_${state.currentUser.uid}`, JSON.stringify(state.savedRooms));
+  savedRooms = savedRooms.filter((r) => r.roomId !== roomId);
+  savedRooms.unshift(roomObj);
+  localStorage.setItem(`hamster_rooms_${currentUser.uid}`, JSON.stringify(savedRooms));
   renderRoomList();
 
   roomModal.classList.add("hidden");
@@ -749,9 +751,9 @@ document.getElementById("room-form").addEventListener("submit", async (e) => {
 
 function loadSavedRooms() {
   try {
-    state.savedRooms = JSON.parse(localStorage.getItem(`hamster_rooms_${state.currentUser.uid}`)) || [];
+    savedRooms = JSON.parse(localStorage.getItem(`hamster_rooms_${currentUser.uid}`)) || [];
   } catch {
-    state.savedRooms = [];
+    savedRooms = [];
   }
   renderRoomList();
 }
@@ -759,14 +761,14 @@ function loadSavedRooms() {
 function renderRoomList() {
   const list = document.getElementById("room-list");
   list.innerHTML = "";
-  if (state.savedRooms.length === 0) {
+  if (savedRooms.length === 0) {
     list.innerHTML = `<div style="font-size:13px;color:var(--text-muted);padding:6px;">Нет сохранённых комнат. Создайте новую или войдите по ключам.</div>`;
     return;
   }
 
-  state.savedRooms.forEach((r) => {
+  savedRooms.forEach((r) => {
     const item = document.createElement("div");
-    item.className = "chat-item" + (state.activeChat && state.activeChat.id === r.roomId ? " active" : "");
+    item.className = "chat-item" + (activeChat && activeChat.id === r.roomId ? " active" : "");
     item.innerHTML = `
       <div class="chat-item-avatar">🔐</div>
       <div class="chat-item-info">
@@ -789,48 +791,6 @@ function openRoomChat(roomObj) {
     dbPath: `rooms/${roomObj.roomId}/messages`
   });
   renderRoomList();
-}
-
-// ==========================================
-// ПОДПИСКА НА БОИ (СИНХРОНИЗАЦИЯ КАРТОЧЕК В ЧАТЕ)
-// ==========================================
-
-function listenBattles() {
-  if (battlesUnsubscribe) battlesUnsubscribe();
-  battlesUnsubscribe = onValue(
-    ref(db, "battles"),
-    (snap) => {
-      const raw = snap.val() || {};
-      const mine = {};
-      Object.entries(raw).forEach(([id, b]) => {
-        if (b && (b.p1 === state.currentUser.uid || b.p2 === state.currentUser.uid || id.includes(state.currentUser.uid))) {
-          mine[id] = b;
-        }
-      });
-      state.allBattles = mine;
-
-      if (state.currentBattleId && !state.allBattles[state.currentBattleId]) {
-        state.currentBattleId = null;
-      }
-      if (!state.currentBattleId) {
-        const activeEntry = Object.entries(state.allBattles).find(
-          ([, b]) =>
-            b.status === "placing" ||
-            b.status === "playing" ||
-            (b.status === "pending" && b.challenger === state.currentUser.uid)
-        );
-        if (activeEntry) {
-          state.currentBattleId = activeEntry[0];
-        }
-      }
-
-      if (hooks.onBattlesUpdated) hooks.onBattlesUpdated();
-      renderMessagesList();
-    },
-    (err) => {
-      showDbWarning("Нет доступа к ветке battles в Firebase Rules: " + err.message);
-    }
-  );
 }
 
 // ==========================================
@@ -866,11 +826,11 @@ function clearReplyDraft() {
 
 document.getElementById("reply-cancel-btn")?.addEventListener("click", clearReplyDraft);
 
-export function activateChat(chatObj) {
+function activateChat(chatObj) {
   if (currentMessagesRef) {
     off(currentMessagesRef);
   }
-  state.activeChat = chatObj;
+  activeChat = chatObj;
   clearReplyDraft();
   document.getElementById("sticker-popover")?.classList.add("hidden");
 
@@ -889,12 +849,12 @@ export function activateChat(chatObj) {
     currentMessagesRef,
     (snap) => {
       const data = snap.val() || {};
-      state.lastRenderedMsgs = Object.entries(data)
+      lastRenderedMsgs = Object.entries(data)
         .map(([key, val]) => ({ ...val, _key: key }))
         .sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
-      const newest = state.lastRenderedMsgs[state.lastRenderedMsgs.length - 1];
-      if (newest && newest.uid !== state.currentUser.uid && (newest.ts || 0) > lastNotifiedTs) {
+      const newest = lastRenderedMsgs[lastRenderedMsgs.length - 1];
+      if (newest && newest.uid !== currentUser.uid && (newest.ts || 0) > lastNotifiedTs) {
         lastNotifiedTs = newest.ts;
         const preview = newest.text || (newest.sticker ? "Отправил(а) стикер" : "Отправил(а) фото");
         triggerPushNotification(newest.author || chatObj.title, preview);
@@ -909,8 +869,8 @@ export function activateChat(chatObj) {
 }
 
 async function toggleMessageReaction(msgKey, emoji) {
-  if (!state.activeChat || !state.currentUser || !msgKey) return;
-  const rRef = ref(db, `${state.activeChat.dbPath}/${msgKey}/reactions/${emoji}/${state.currentUser.uid}`);
+  if (!activeChat || !currentUser || !msgKey) return;
+  const rRef = ref(db, `${activeChat.dbPath}/${msgKey}/reactions/${emoji}/${currentUser.uid}`);
   try {
     const snap = await get(rRef);
     if (snap.exists()) {
@@ -924,12 +884,12 @@ async function toggleMessageReaction(msgKey, emoji) {
 }
 
 export function renderMessagesList() {
-  if (!state.activeChat || !state.currentUser) return;
+  if (!activeChat || !currentUser) return;
   const box = document.getElementById("messages-box");
   box.innerHTML = "";
 
-  state.lastRenderedMsgs.forEach((m) => {
-    const isOwn = m.uid === state.currentUser.uid;
+  lastRenderedMsgs.forEach((m) => {
+    const isOwn = m.uid === currentUser.uid;
     const row = document.createElement("div");
     row.className = "msg-row " + (isOwn ? "own" : "other");
     const timeStr = m.ts
@@ -949,8 +909,8 @@ export function renderMessagesList() {
       bubble.appendChild(quote);
     }
 
-    if (m.battleInvite && m.battleId) {
-      const card = buildChatBattleCard(m.battleId, isOwn);
+    if (m.battleInvite && m.battleId && gameHooks.buildChatBattleCard) {
+      const card = gameHooks.buildChatBattleCard(m.battleId, isOwn);
       bubble.appendChild(card);
     } else if (m.sticker && typeof m.sticker === "string") {
       bubble.style.background = "transparent";
@@ -1010,7 +970,7 @@ export function renderMessagesList() {
         if (count === 0) return;
         const pill = document.createElement("button");
         pill.type = "button";
-        pill.className = "reaction-pill" + (usersObj[state.currentUser.uid] ? " active" : "");
+        pill.className = "reaction-pill" + (usersObj[currentUser.uid] ? " active" : "");
         pill.textContent = `${emoji} ${count}`;
         pill.addEventListener("click", () => toggleMessageReaction(m._key, emoji));
         rxWrap.appendChild(pill);
@@ -1047,95 +1007,13 @@ export function renderMessagesList() {
   box.scrollTop = box.scrollHeight;
 }
 
-function buildChatBattleCard(battleId, isOwn) {
-  const card = document.createElement("div");
-  card.className = "battle-chat-card";
-
-  const battle = state.allBattles[battleId];
-  const title = document.createElement("div");
-  title.className = "battle-chat-title";
-  title.textContent = "🚢 Вызов в Морской бой";
-  card.appendChild(title);
-
-  const desc = document.createElement("div");
-  desc.style.fontSize = "13px";
-
-  const actions = document.createElement("div");
-  actions.className = "battle-chat-btns";
-
-  if (!battle) {
-    desc.textContent = "Вызов отменён или партия завершена.";
-    card.appendChild(desc);
-    return card;
-  }
-
-  if (battle.status === "pending") {
-    if (isOwn || battle.challenger === state.currentUser.uid) {
-      desc.textContent = "Ожидаем подтверждения от соперника...";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.className = "btn-secondary";
-      cancelBtn.style.padding = "6px 10px";
-      cancelBtn.style.fontSize = "12px";
-      cancelBtn.textContent = "Отменить вызов";
-      cancelBtn.addEventListener("click", () => remove(ref(db, `battles/${battleId}`)));
-      actions.appendChild(cancelBtn);
-    } else {
-      desc.textContent = "Собеседник приглашает вас сыграть!";
-      const acceptBtn = document.createElement("button");
-      acceptBtn.className = "btn-primary";
-      acceptBtn.style.marginTop = "0";
-      acceptBtn.style.padding = "6px 10px";
-      acceptBtn.style.fontSize = "12px";
-      acceptBtn.textContent = "⚔️ Принять бой";
-      acceptBtn.addEventListener("click", async () => {
-        if (hooks.onAcceptBattleInvite) {
-          await hooks.onAcceptBattleInvite(battleId);
-        }
-      });
-
-      const declineBtn = document.createElement("button");
-      declineBtn.className = "btn-secondary";
-      declineBtn.style.padding = "6px 10px";
-      declineBtn.style.fontSize = "12px";
-      declineBtn.textContent = "✕";
-      declineBtn.addEventListener("click", () => remove(ref(db, `battles/${battleId}`)));
-
-      actions.appendChild(acceptBtn);
-      actions.appendChild(declineBtn);
-    }
-  } else if (battle.status === "placing" || battle.status === "playing") {
-    desc.textContent = battle.status === "placing" ? "Идёт расстановка флота!" : "Бой уже идёт!";
-    const openBtn = document.createElement("button");
-    openBtn.className = "btn-primary";
-    openBtn.style.marginTop = "0";
-    openBtn.style.padding = "6px 10px";
-    openBtn.style.fontSize = "12px";
-    openBtn.textContent = "🎯 Открыть поле боя";
-    openBtn.addEventListener("click", () => {
-      state.currentBattleId = battleId;
-      document.body.classList.remove("mobile-chat-open");
-      switchSidebarTab("other");
-    });
-    actions.appendChild(openBtn);
-  } else if (battle.status === "finished") {
-    const won = battle.winner === state.currentUser.uid;
-    desc.textContent = won ? "🏆 Вы победили в этой партии!" : "💥 Партия завершена.";
-  }
-
-  card.appendChild(desc);
-  if (actions.children.length > 0) {
-    card.appendChild(actions);
-  }
-  return card;
-}
-
 document.getElementById("mobile-back-btn").addEventListener("click", () => {
   document.body.classList.remove("mobile-chat-open");
 });
 
 document.getElementById("copy-room-btn").addEventListener("click", () => {
-  if (!state.activeChat || state.activeChat.type !== "room") return;
-  const r = state.activeChat.roomData;
+  if (!activeChat || activeChat.type !== "room") return;
+  const r = activeChat.roomData;
   const invite = `Комната: ${r.name}\nКлюч 1: ${r.key1}\nКлюч 2: ${r.key2}`;
   navigator.clipboard.writeText(invite);
   const btn = document.getElementById("copy-room-btn");
@@ -1150,12 +1028,12 @@ const chatImageInput = document.getElementById("chat-image-input");
 const messageInput = document.getElementById("message-input");
 
 attachImgBtn.addEventListener("click", () => {
-  if (!state.activeChat || !state.currentUser) return;
+  if (!activeChat || !currentUser) return;
   chatImageInput.click();
 });
 
 function compressAndSendImage(file) {
-  if (!file || !state.activeChat || !state.currentUser) return;
+  if (!file || !activeChat || !currentUser) return;
   const reader = new FileReader();
   reader.onload = (ev) => {
     const img = new Image();
@@ -1181,12 +1059,10 @@ function compressAndSendImage(file) {
 
       const caption = messageInput.value.trim();
       messageInput.value = "";
-      const author =
-        state.currentUser.displayName ||
-        (state.currentUser.email ? state.currentUser.email.split("@")[0] : "Хомяк");
+      const author = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
 
       const payload = {
-        uid: state.currentUser.uid,
+        uid: currentUser.uid,
         author,
         text: caption,
         image: dataUrl,
@@ -1198,7 +1074,7 @@ function compressAndSendImage(file) {
       }
 
       try {
-        await push(ref(db, state.activeChat.dbPath), payload);
+        await push(ref(db, activeChat.dbPath), payload);
       } catch (err) {
         showDbWarning("Не удалось отправить картинку: " + err.message);
       }
@@ -1229,16 +1105,14 @@ messageInput.addEventListener("paste", (e) => {
 
 document.getElementById("message-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.activeChat || !state.currentUser) return;
+  if (!activeChat || !currentUser) return;
   const text = messageInput.value.trim();
   if (!text) return;
 
   messageInput.value = "";
-  const author =
-    state.currentUser.displayName ||
-    (state.currentUser.email ? state.currentUser.email.split("@")[0] : "Хомяк");
+  const author = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
   const payload = {
-    uid: state.currentUser.uid,
+    uid: currentUser.uid,
     author,
     text,
     ts: Date.now()
@@ -1249,8 +1123,16 @@ document.getElementById("message-form").addEventListener("submit", async (e) => 
   }
 
   try {
-    await push(ref(db, state.activeChat.dbPath), payload);
+    await push(ref(db, activeChat.dbPath), payload);
   } catch (err) {
     showDbWarning("Не удалось отправить сообщение: " + err.message);
   }
 });
+
+export function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
