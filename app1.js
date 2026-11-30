@@ -21,8 +21,6 @@ import {
   limitToLast
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-export { db, ref, set, update, get, push, remove, onValue, off };
-
 const firebaseConfig = {
   apiKey: "AIzaSyApHQj80BfjGhcH8l4KyRdkfHLiklLjF0A",
   authDomain: "hamster-messenger.firebaseapp.com",
@@ -48,11 +46,13 @@ let usersUnsubscribe = null;
 let dmsUnsubscribe = null;
 
 let replyToDraft = null;
+let editingMsgKey = null;
 let lastNotifiedTs = Date.now();
 let deferredInstallPrompt = null;
 let swRegistration = null;
 let availableStickers = [];
 let lastRenderedMsgs = [];
+let keysRevealTimer = null;
 
 const gameHooks = {
   onLogin: null,
@@ -63,10 +63,7 @@ const gameHooks = {
 };
 
 export function registerGamesHooks(hooks) {
-  Object.assign(gameHooks, hooks || {});
-  if (currentUser && gameHooks.onLogin) {
-    gameHooks.onLogin(currentUser);
-  }
+  Object.assign(gameHooks, hooks);
 }
 
 export function getState() {
@@ -82,31 +79,21 @@ export function rerenderMessages() {
   renderMessagesList();
 }
 
-export function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-export function getDmId(uid1, uid2) {
-  return [uid1, uid2].sort().join("_");
-}
-
-const dbWarning = document.getElementById("db-warning");
-
-export function showDbWarning(text) {
-  if (!dbWarning) return;
-  dbWarning.textContent = text;
-  dbWarning.classList.remove("hidden");
-}
-
-function clearDbWarning() {
-  if (!dbWarning) return;
-  dbWarning.textContent = "";
-  dbWarning.classList.add("hidden");
-}
+export {
+  db,
+  ref,
+  set,
+  update,
+  get,
+  push,
+  remove,
+  onValue,
+  off,
+  getDmId,
+  showDbWarning,
+  switchSidebarTab,
+  escapeHtml
+};
 
 // ==========================================
 // SERVICE WORKER И PWA
@@ -116,7 +103,6 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
       swRegistration = await navigator.serviceWorker.register("./sw.js");
-      swRegistration.update().catch(() => {});
     } catch (err) {
       console.warn("SW registration failed:", err);
     }
@@ -166,6 +152,7 @@ updateNotifyBtnUI();
 async function triggerPushNotification(title, body) {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   if (document.visibilityState === "visible") return;
+
   try {
     if (swRegistration && swRegistration.showNotification) {
       await swRegistration.showNotification(title, {
@@ -180,7 +167,7 @@ async function triggerPushNotification(title, body) {
 }
 
 // ==========================================
-// АВТОЗАГРУЗКА СТИКЕРОВ ИЗ ПАПКИ /stickers (GITHUB PAGES)
+// АВТОЗАГРУЗКА СТИКЕРОВ ИЗ ПАПКИ /stickers
 // ==========================================
 
 function checkImageExists(url) {
@@ -192,30 +179,17 @@ function checkImageExists(url) {
   });
 }
 
-function detectGitHubRepoInfo() {
-  const host = window.location.hostname.toLowerCase();
-  const parts = window.location.pathname.split("/").filter(Boolean);
-  if (host.endsWith(".github.io")) {
-    const owner = host.replace(".github.io", "");
-    const repo = parts[0] || `${owner}.github.io`;
-    const baseParts = parts[0] ? parts.slice(1) : [];
-    if (baseParts.length && baseParts[baseParts.length - 1].includes(".")) {
-      baseParts.pop();
-    }
-    const stickersPath = [...baseParts, "stickers"].join("/");
-    return { owner, repo, stickersPath };
-  }
-  return null;
-}
-
 async function discoverStickers() {
   const found = new Set();
 
-  // 1. GitHub Contents API (работает для публичных репозиториев на GitHub Pages с любыми именами PNG)
-  const gh = detectGitHubRepoInfo();
-  if (gh) {
-    try {
-      const apiUrl = `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${gh.stickersPath}`;
+  // 1. GitHub Contents API (автоматически находит любые .png в папке stickers)
+  try {
+    const host = window.location.hostname;
+    if (host.endsWith(".github.io")) {
+      const owner = host.split(".")[0];
+      const pathParts = window.location.pathname.split("/").filter(Boolean);
+      const repo = pathParts[0] || `${owner}.github.io`;
+      const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/stickers`;
       const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github.v3+json" } });
       if (res.ok) {
         const items = await res.json();
@@ -227,10 +201,10 @@ async function discoverStickers() {
           });
         }
       }
-    } catch {}
-  }
+    }
+  } catch {}
 
-  // 2. Резерв: stickers/manifest.json
+  // 2. Попытка прочитать stickers/manifest.json
   if (found.size === 0) {
     try {
       const res = await fetch("./stickers/manifest.json", { cache: "no-store" });
@@ -238,7 +212,7 @@ async function discoverStickers() {
         const list = await res.json();
         if (Array.isArray(list)) {
           list.forEach((name) => {
-            if (typeof name === "string" && /\.png$/i.test(name)) {
+            if (typeof name === "string" && name.toLowerCase().endsWith(".png")) {
               found.add(name.startsWith("./") || name.startsWith("stickers/") ? name : `./stickers/${name}`);
             }
           });
@@ -247,15 +221,16 @@ async function discoverStickers() {
     } catch {}
   }
 
-  // 3. Резерв: стандартные имена (1.png..60.png, sticker1.png..30.png)
+  // 3. Зондирование стандартных имён (1.png..60.png, sticker1.png..30.png)
   if (found.size === 0) {
     const candidates = [];
     for (let i = 1; i <= 60; i++) candidates.push(`./stickers/${i}.png`);
     for (let i = 1; i <= 30; i++) candidates.push(`./stickers/sticker${i}.png`);
     for (let i = 1; i <= 30; i++) candidates.push(`./stickers/sticker_${i}.png`);
+
     const results = await Promise.all(candidates.map(checkImageExists));
-    results.forEach((u) => {
-      if (u) found.add(u);
+    results.forEach((url) => {
+      if (url) found.add(url);
     });
   }
 
@@ -287,6 +262,7 @@ function initStickerPickerUI() {
     "max-height:210px",
     "overflow-y:auto"
   ].join(";");
+
   popover.innerHTML = `<div id="sticker-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px;"></div>`;
   form.parentElement.insertBefore(popover, form);
 
@@ -305,7 +281,7 @@ function renderStickerPickerGrid() {
   grid.innerHTML = "";
 
   if (availableStickers.length === 0) {
-    grid.innerHTML = `<div style="grid-column:1/-1;font-size:12px;color:var(--text-muted);text-align:center;padding:8px;">В папке <b>stickers</b> пока не найдено PNG-файлов.</div>`;
+    grid.innerHTML = `<div style="grid-column:1/-1;font-size:12px;color:var(--text-muted);text-align:center;padding:8px;">В папке <b>stickers</b> не найдено PNG-файлов.</div>`;
     return;
   }
 
@@ -324,6 +300,8 @@ function renderStickerPickerGrid() {
 
 async function sendStickerMessage(stickerUrl) {
   if (!activeChat || !currentUser) return;
+  if (editingMsgKey) cancelEditingDraft();
+
   const author = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
   const payload = {
     uid: currentUser.uid,
@@ -356,6 +334,17 @@ const tabRegister = document.getElementById("tab-register");
 const nickGroup = document.getElementById("nick-group");
 const authSubmit = document.getElementById("auth-submit");
 const authError = document.getElementById("auth-error");
+const dbWarning = document.getElementById("db-warning");
+
+function showDbWarning(text) {
+  dbWarning.textContent = text;
+  dbWarning.classList.remove("hidden");
+}
+
+function clearDbWarning() {
+  dbWarning.textContent = "";
+  dbWarning.classList.add("hidden");
+}
 
 tabLogin.addEventListener("click", () => {
   isRegisterMode = false;
@@ -442,7 +431,7 @@ onAuthStateChanged(auth, async (user) => {
     loadSavedRooms();
     listenUsers();
     listenUserDms();
-    if (gameHooks.onLogin) gameHooks.onLogin(user);
+    if (gameHooks.onLogin) gameHooks.onLogin();
 
     update(ref(db, `users/${user.uid}`), {
       uid: user.uid,
@@ -477,6 +466,7 @@ onAuthStateChanged(auth, async (user) => {
     if (gameHooks.onLogout) gameHooks.onLogout();
     activeChat = null;
     clearReplyDraft();
+    cancelEditingDraft();
     document.body.classList.remove("mobile-chat-open");
     appScreen.classList.add("hidden");
     authScreen.classList.remove("hidden");
@@ -520,7 +510,7 @@ avatarInput.addEventListener("change", (e) => {
 // НАВИГАЦИЯ, ПОИСК, ЛС И КОМНАТЫ
 // ==========================================
 
-export function switchSidebarTab(target) {
+function switchSidebarTab(target) {
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === target);
   });
@@ -606,6 +596,10 @@ function renderUserSearch() {
   });
 }
 
+function getDmId(uid1, uid2) {
+  return [uid1, uid2].sort().join("_");
+}
+
 async function openDmChat(peerUser) {
   const peerUid = peerUser.uid;
   const peerNick = peerUser.nick || "Собеседник";
@@ -630,6 +624,7 @@ async function openDmChat(peerUser) {
       peerNick,
       updatedAt: Date.now()
     });
+
     await set(ref(db, `userDms/${peerUid}/${dmId}`), {
       dmId,
       peerUid: currentUser.uid,
@@ -648,7 +643,6 @@ function listenUserDms() {
     (snap) => {
       userDmsMap = snap.val() || {};
       if (gameHooks.onUsersOrDmsUpdated) gameHooks.onUsersOrDmsUpdated();
-
       const dmList = document.getElementById("dm-list");
       dmList.innerHTML = "";
       const items = Object.values(userDmsMap).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -774,7 +768,7 @@ function renderRoomList() {
       <div class="chat-item-avatar">🔐</div>
       <div class="chat-item-info">
         <div class="chat-item-title">${escapeHtml(r.name)}</div>
-        <div class="chat-item-sub">Ключи: ${escapeHtml(r.key1)} / ${escapeHtml(r.key2)}</div>
+        <div class="chat-item-sub">Секретная комната</div>
       </div>
     `;
     item.addEventListener("click", () => openRoomChat(r));
@@ -787,7 +781,7 @@ function openRoomChat(roomObj) {
     type: "room",
     id: roomObj.roomId,
     title: roomObj.name,
-    subtitle: `Ключи: ${roomObj.key1} • ${roomObj.key2}`,
+    subtitle: "Нажмите «🔑 Ключи», чтобы посмотреть",
     roomData: roomObj,
     dbPath: `rooms/${roomObj.roomId}/messages`
   });
@@ -795,7 +789,7 @@ function openRoomChat(roomObj) {
 }
 
 // ==========================================
-// ЧАТ, ЦИТАТЫ, РЕАКЦИИ И СООБЩЕНИЯ
+// ЧАТ, ЦИТАТЫ, РЕДАКТИРОВАНИЕ, УДАЛЕНИЕ И РЕАКЦИИ
 // ==========================================
 
 const lightbox = document.getElementById("image-lightbox");
@@ -810,6 +804,7 @@ const replyPreviewAuthor = document.getElementById("reply-preview-author");
 const replyPreviewText = document.getElementById("reply-preview-text");
 
 function setReplyDraft(msg) {
+  cancelEditingDraft();
   replyToDraft = {
     author: msg.author || "Хомяк",
     text: msg.text || (msg.sticker ? "Стикер" : msg.image ? "Фотография" : "Сообщение")
@@ -822,17 +817,71 @@ function setReplyDraft(msg) {
 
 function clearReplyDraft() {
   replyToDraft = null;
-  replyPreviewEl?.classList.add("hidden");
+  if (!editingMsgKey) {
+    replyPreviewEl?.classList.add("hidden");
+  }
 }
 
-document.getElementById("reply-cancel-btn")?.addEventListener("click", clearReplyDraft);
+function startEditingMessage(msg) {
+  if (!msg || !msg._key || !msg.text) return;
+  replyToDraft = null;
+  editingMsgKey = msg._key;
+  replyPreviewAuthor.textContent = "✏️ Редактирование сообщения";
+  replyPreviewText.textContent = msg.text;
+  replyPreviewEl.classList.remove("hidden");
+
+  const input = document.getElementById("message-input");
+  const sendBtn = document.getElementById("send-btn");
+  input.value = msg.text;
+  if (sendBtn) sendBtn.textContent = "✔";
+  input.focus();
+}
+
+function cancelEditingDraft() {
+  editingMsgKey = null;
+  const sendBtn = document.getElementById("send-btn");
+  if (sendBtn) sendBtn.textContent = "➤";
+  if (!replyToDraft) {
+    replyPreviewEl?.classList.add("hidden");
+  }
+}
+
+document.getElementById("reply-cancel-btn")?.addEventListener("click", () => {
+  if (editingMsgKey) {
+    document.getElementById("message-input").value = "";
+    cancelEditingDraft();
+  }
+  clearReplyDraft();
+});
+
+async function deleteOwnMessage(msgKey) {
+  if (!activeChat || !currentUser || !msgKey) return;
+  const ok = window.confirm("Удалить это сообщение для всех участников?");
+  if (!ok) return;
+
+  if (editingMsgKey === msgKey) {
+    document.getElementById("message-input").value = "";
+    cancelEditingDraft();
+  }
+
+  try {
+    await remove(ref(db, `${activeChat.dbPath}/${msgKey}`));
+  } catch (err) {
+    showDbWarning("Не удалось удалить сообщение: " + err.message);
+  }
+}
 
 function activateChat(chatObj) {
   if (currentMessagesRef) {
     off(currentMessagesRef);
   }
+  if (keysRevealTimer) {
+    clearTimeout(keysRevealTimer);
+    keysRevealTimer = null;
+  }
   activeChat = chatObj;
   clearReplyDraft();
+  cancelEditingDraft();
   document.getElementById("sticker-popover")?.classList.add("hidden");
 
   document.getElementById("empty-chat").classList.add("hidden");
@@ -840,6 +889,8 @@ function activateChat(chatObj) {
   document.getElementById("chat-header-title").textContent = chatObj.title;
   document.getElementById("chat-header-sub").textContent = chatObj.subtitle;
   document.getElementById("room-tools").classList.toggle("hidden", chatObj.type !== "room");
+  const copyBtn = document.getElementById("copy-room-btn");
+  if (copyBtn) copyBtn.textContent = "🔑 Ключи";
   document.body.classList.add("mobile-chat-open");
 
   const box = document.getElementById("messages-box");
@@ -885,7 +936,7 @@ async function toggleMessageReaction(msgKey, emoji) {
 }
 
 function renderMessagesList() {
-  if (!activeChat || !currentUser) return;
+  if (!activeChat) return;
   const box = document.getElementById("messages-box");
   box.innerHTML = "";
 
@@ -950,7 +1001,7 @@ function renderMessagesList() {
 
     const timeDiv = document.createElement("div");
     timeDiv.className = "msg-time";
-    timeDiv.textContent = timeStr;
+    timeDiv.textContent = (m.edited ? "ред. • " : "") + timeStr;
     bubble.appendChild(timeDiv);
 
     if (!isOwn) {
@@ -991,6 +1042,26 @@ function renderMessagesList() {
       replyBtn.addEventListener("click", () => setReplyDraft(m));
       actionsBar.appendChild(replyBtn);
 
+      if (isOwn && m.text && !m.sticker) {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "reply-msg-btn";
+        editBtn.title = "Редактировать";
+        editBtn.textContent = "✏️";
+        editBtn.addEventListener("click", () => startEditingMessage(m));
+        actionsBar.appendChild(editBtn);
+      }
+
+      if (isOwn) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "reply-msg-btn";
+        delBtn.title = "Удалить";
+        delBtn.textContent = "🗑️";
+        delBtn.addEventListener("click", () => deleteOwnMessage(m._key));
+        actionsBar.appendChild(delBtn);
+      }
+
       ["❤️", "😂", "👍"].forEach((em) => {
         const rBtn = document.createElement("button");
         rBtn.type = "button";
@@ -1016,12 +1087,21 @@ document.getElementById("copy-room-btn").addEventListener("click", () => {
   if (!activeChat || activeChat.type !== "room") return;
   const r = activeChat.roomData;
   const invite = `Комната: ${r.name}\nКлюч 1: ${r.key1}\nКлюч 2: ${r.key2}`;
-  navigator.clipboard.writeText(invite);
+  navigator.clipboard?.writeText(invite).catch(() => {});
+
+  const subEl = document.getElementById("chat-header-sub");
   const btn = document.getElementById("copy-room-btn");
-  btn.textContent = "✅ Скопировано";
-  setTimeout(() => {
-    btn.textContent = "📋 Ключи";
-  }, 1500);
+
+  subEl.textContent = `Ключи: ${r.key1} • ${r.key2} (скопировано)`;
+  btn.textContent = "✅ Показано";
+
+  if (keysRevealTimer) clearTimeout(keysRevealTimer);
+  keysRevealTimer = setTimeout(() => {
+    if (activeChat && activeChat.id === r.roomId) {
+      subEl.textContent = "Нажмите «🔑 Ключи», чтобы посмотреть";
+      btn.textContent = "🔑 Ключи";
+    }
+  }, 6000);
 });
 
 const attachImgBtn = document.getElementById("attach-img-btn");
@@ -1035,6 +1115,8 @@ attachImgBtn.addEventListener("click", () => {
 
 function compressAndSendImage(file) {
   if (!file || !activeChat || !currentUser) return;
+  if (editingMsgKey) cancelEditingDraft();
+
   const reader = new FileReader();
   reader.onload = (ev) => {
     const img = new Image();
@@ -1111,6 +1193,24 @@ document.getElementById("message-form").addEventListener("submit", async (e) => 
   if (!text) return;
 
   messageInput.value = "";
+
+  // Режим редактирования существующего сообщения
+  if (editingMsgKey) {
+    const targetKey = editingMsgKey;
+    cancelEditingDraft();
+    try {
+      await update(ref(db, `${activeChat.dbPath}/${targetKey}`), {
+        text,
+        edited: true,
+        editedAt: Date.now()
+      });
+    } catch (err) {
+      showDbWarning("Не удалось отредактировать сообщение: " + err.message);
+    }
+    return;
+  }
+
+  // Режим отправки нового сообщения
   const author = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
   const payload = {
     uid: currentUser.uid,
@@ -1129,3 +1229,11 @@ document.getElementById("message-form").addEventListener("submit", async (e) => 
     showDbWarning("Не удалось отправить сообщение: " + err.message);
   }
 });
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
