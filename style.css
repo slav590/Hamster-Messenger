@@ -571,3 +571,19 @@ canvas#fruit-canvas { display: block; max-width: 100%; cursor: pointer; }
   .msg-row { max-width: 86%; }
   .msg-img { max-width: 200px; }
 }
+.bs-grid {
+  grid-template-columns: repeat(10, minmax(0, 1fr)) !important;
+  grid-template-rows: repeat(10, minmax(0, 1fr)) !important;
+}
+
+.bs-cell {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  line-height: 1;
+}
+
+.bs-cell::after {
+  line-height: 1;
+  font-size: 0.75em;
+}
