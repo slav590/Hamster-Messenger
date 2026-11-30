@@ -21,6 +21,8 @@ import {
   limitToLast
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
+export { db, ref, set, update, get, push, remove, onValue, off };
+
 const firebaseConfig = {
   apiKey: "AIzaSyApHQj80BfjGhcH8l4KyRdkfHLiklLjF0A",
   authDomain: "hamster-messenger.firebaseapp.com",
@@ -61,14 +63,50 @@ const gameHooks = {
 };
 
 export function registerGamesHooks(hooks) {
-  Object.assign(gameHooks, hooks);
+  Object.assign(gameHooks, hooks || {});
+  if (currentUser && gameHooks.onLogin) {
+    gameHooks.onLogin(currentUser);
+  }
 }
 
 export function getState() {
-  return { currentUser, allUsers, userDmsMap, activeChat };
+  return {
+    currentUser,
+    allUsers,
+    userDmsMap,
+    activeChat
+  };
 }
 
-export { db, ref, set, update, get, push, remove, onValue, off };
+export function rerenderMessages() {
+  renderMessagesList();
+}
+
+export function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function getDmId(uid1, uid2) {
+  return [uid1, uid2].sort().join("_");
+}
+
+const dbWarning = document.getElementById("db-warning");
+
+export function showDbWarning(text) {
+  if (!dbWarning) return;
+  dbWarning.textContent = text;
+  dbWarning.classList.remove("hidden");
+}
+
+function clearDbWarning() {
+  if (!dbWarning) return;
+  dbWarning.textContent = "";
+  dbWarning.classList.add("hidden");
+}
 
 // ==========================================
 // SERVICE WORKER И PWA
@@ -78,6 +116,7 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
       swRegistration = await navigator.serviceWorker.register("./sw.js");
+      swRegistration.update().catch(() => {});
     } catch (err) {
       console.warn("SW registration failed:", err);
     }
@@ -127,7 +166,6 @@ updateNotifyBtnUI();
 async function triggerPushNotification(title, body) {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   if (document.visibilityState === "visible") return;
-
   try {
     if (swRegistration && swRegistration.showNotification) {
       await swRegistration.showNotification(title, {
@@ -138,13 +176,11 @@ async function triggerPushNotification(title, body) {
     } else {
       new Notification(title, { body });
     }
-  } catch {
-    // Игнорируем ограничения платформы
-  }
+  } catch {}
 }
 
 // ==========================================
-// АВТОЗАГРУЗКА СТИКЕРОВ ИЗ ПАПКИ /stickers
+// АВТОЗАГРУЗКА СТИКЕРОВ ИЗ ПАПКИ /stickers (GITHUB PAGES)
 // ==========================================
 
 function checkImageExists(url) {
@@ -157,12 +193,17 @@ function checkImageExists(url) {
 }
 
 function detectGitHubRepoInfo() {
-  const host = window.location.hostname;
-  const pathParts = window.location.pathname.split("/").filter(Boolean);
+  const host = window.location.hostname.toLowerCase();
+  const parts = window.location.pathname.split("/").filter(Boolean);
   if (host.endsWith(".github.io")) {
-    const owner = host.replace(/\.github\.io$/, "");
-    const repo = pathParts.length > 0 ? pathParts[0] : `${owner}.github.io`;
-    return { owner, repo };
+    const owner = host.replace(".github.io", "");
+    const repo = parts[0] || `${owner}.github.io`;
+    const baseParts = parts[0] ? parts.slice(1) : [];
+    if (baseParts.length && baseParts[baseParts.length - 1].includes(".")) {
+      baseParts.pop();
+    }
+    const stickersPath = [...baseParts, "stickers"].join("/");
+    return { owner, repo, stickersPath };
   }
   return null;
 }
@@ -170,11 +211,11 @@ function detectGitHubRepoInfo() {
 async function discoverStickers() {
   const found = new Set();
 
-  // 1. GitHub Contents API (для GitHub Pages читает любые имена PNG в папке stickers)
+  // 1. GitHub Contents API (работает для публичных репозиториев на GitHub Pages с любыми именами PNG)
   const gh = detectGitHubRepoInfo();
   if (gh) {
     try {
-      const apiUrl = `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/stickers`;
+      const apiUrl = `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${gh.stickersPath}`;
       const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github.v3+json" } });
       if (res.ok) {
         const items = await res.json();
@@ -189,7 +230,7 @@ async function discoverStickers() {
     } catch {}
   }
 
-  // 2. Попытка прочитать stickers/manifest.json
+  // 2. Резерв: stickers/manifest.json
   if (found.size === 0) {
     try {
       const res = await fetch("./stickers/manifest.json", { cache: "no-store" });
@@ -197,7 +238,7 @@ async function discoverStickers() {
         const list = await res.json();
         if (Array.isArray(list)) {
           list.forEach((name) => {
-            if (typeof name === "string" && name.toLowerCase().endsWith(".png")) {
+            if (typeof name === "string" && /\.png$/i.test(name)) {
               found.add(name.startsWith("./") || name.startsWith("stickers/") ? name : `./stickers/${name}`);
             }
           });
@@ -206,37 +247,15 @@ async function discoverStickers() {
     } catch {}
   }
 
-  // 3. Попытка распарсить индекс директории ./stickers/
-  if (found.size === 0) {
-    try {
-      const res = await fetch("./stickers/", { cache: "no-store" });
-      if (res.ok) {
-        const contentType = res.headers.get("content-type") || "";
-        if (contentType.includes("text/html")) {
-          const html = await res.text();
-          const doc = new DOMParser().parseFromString(html, "text/html");
-          doc.querySelectorAll("a[href]").forEach((a) => {
-            const href = a.getAttribute("href") || "";
-            if (/\.png(\?.*)?$/i.test(href)) {
-              const clean = href.split("?")[0].split("/").pop();
-              if (clean) found.add(`./stickers/${clean}`);
-            }
-          });
-        }
-      }
-    } catch {}
-  }
-
-  // 4. Зондирование стандартных имён (1.png..60.png, sticker1.png..30.png)
+  // 3. Резерв: стандартные имена (1.png..60.png, sticker1.png..30.png)
   if (found.size === 0) {
     const candidates = [];
     for (let i = 1; i <= 60; i++) candidates.push(`./stickers/${i}.png`);
     for (let i = 1; i <= 30; i++) candidates.push(`./stickers/sticker${i}.png`);
     for (let i = 1; i <= 30; i++) candidates.push(`./stickers/sticker_${i}.png`);
-
     const results = await Promise.all(candidates.map(checkImageExists));
-    results.forEach((url) => {
-      if (url) found.add(url);
+    results.forEach((u) => {
+      if (u) found.add(u);
     });
   }
 
@@ -268,7 +287,6 @@ function initStickerPickerUI() {
     "max-height:210px",
     "overflow-y:auto"
   ].join(";");
-
   popover.innerHTML = `<div id="sticker-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px;"></div>`;
   form.parentElement.insertBefore(popover, form);
 
@@ -338,19 +356,6 @@ const tabRegister = document.getElementById("tab-register");
 const nickGroup = document.getElementById("nick-group");
 const authSubmit = document.getElementById("auth-submit");
 const authError = document.getElementById("auth-error");
-const dbWarning = document.getElementById("db-warning");
-
-export function showDbWarning(text) {
-  if (!dbWarning) return;
-  dbWarning.textContent = text;
-  dbWarning.classList.remove("hidden");
-}
-
-function clearDbWarning() {
-  if (!dbWarning) return;
-  dbWarning.textContent = "";
-  dbWarning.classList.add("hidden");
-}
 
 tabLogin.addEventListener("click", () => {
   isRegisterMode = false;
@@ -601,10 +606,6 @@ function renderUserSearch() {
   });
 }
 
-export function getDmId(uid1, uid2) {
-  return [uid1, uid2].sort().join("_");
-}
-
 async function openDmChat(peerUser) {
   const peerUid = peerUser.uid;
   const peerNick = peerUser.nick || "Собеседник";
@@ -629,7 +630,6 @@ async function openDmChat(peerUser) {
       peerNick,
       updatedAt: Date.now()
     });
-
     await set(ref(db, `userDms/${peerUid}/${dmId}`), {
       dmId,
       peerUid: currentUser.uid,
@@ -648,6 +648,7 @@ function listenUserDms() {
     (snap) => {
       userDmsMap = snap.val() || {};
       if (gameHooks.onUsersOrDmsUpdated) gameHooks.onUsersOrDmsUpdated();
+
       const dmList = document.getElementById("dm-list");
       dmList.innerHTML = "";
       const items = Object.values(userDmsMap).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -883,7 +884,7 @@ async function toggleMessageReaction(msgKey, emoji) {
   }
 }
 
-export function renderMessagesList() {
+function renderMessagesList() {
   if (!activeChat || !currentUser) return;
   const box = document.getElementById("messages-box");
   box.innerHTML = "";
@@ -1128,11 +1129,3 @@ document.getElementById("message-form").addEventListener("submit", async (e) => 
     showDbWarning("Не удалось отправить сообщение: " + err.message);
   }
 });
-
-export function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
