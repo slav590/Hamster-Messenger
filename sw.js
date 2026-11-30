@@ -1,4 +1,4 @@
-const CACHE_NAME = "hamster-messenger-v3";
+const CACHE_NAME = "hamster-messenger-v4";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -31,7 +31,6 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Стикеры кэшируем при первом обращении (Cache First)
   if (url.pathname.includes("/stickers/")) {
     event.respondWith(
       caches.match(event.request).then(
@@ -49,7 +48,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Для HTML/JS/CSS — Network First с откатом в кэш
   event.respondWith(
     fetch(event.request)
       .then((resp) => {

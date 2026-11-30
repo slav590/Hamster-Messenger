@@ -1,19 +1,18 @@
 import {
+  db,
   ref,
   set,
   update,
   remove,
   onValue,
-  push
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import {
-  db,
-  state,
+  off,
+  push,
+  getState,
   showDbWarning,
   escapeHtml,
   getDmId,
   switchSidebarTab,
-  renderMessagesList,
+  rerenderMessages,
   registerGamesHooks
 } from "./app1.js";
 
@@ -25,21 +24,27 @@ const bsPeerSelect = document.getElementById("bs-peer-select");
 const bsChallengeBtn = document.getElementById("bs-challenge-btn");
 const bsInvitesList = document.getElementById("bs-invites-list");
 
+let battlesUnsubscribe = null;
+let allBattles = {};
+let currentBattleId = null;
+let draftFleet = [];
+
 export function updateBattlePeerSelect() {
-  if (!bsPeerSelect || !state.currentUser) return;
+  const { currentUser, allUsers, userDmsMap } = getState();
+  if (!bsPeerSelect || !currentUser) return;
   const prevVal = bsPeerSelect.value;
   const peers = new Map();
 
-  Object.values(state.userDmsMap).forEach((dm) => {
-    if (dm && dm.peerUid && dm.peerUid !== state.currentUser.uid) {
+  Object.values(userDmsMap).forEach((dm) => {
+    if (dm && dm.peerUid && dm.peerUid !== currentUser.uid) {
       peers.set(dm.peerUid, dm.peerNick || "Собеседник");
     }
   });
 
-  Object.entries(state.allUsers).forEach(([key, val]) => {
+  Object.entries(allUsers).forEach(([key, val]) => {
     const obj = val && typeof val === "object" ? val : {};
     const uid = obj.uid || key;
-    if (uid && uid !== state.currentUser.uid && !peers.has(uid)) {
+    if (uid && uid !== currentUser.uid && !peers.has(uid)) {
       peers.set(uid, obj.nick || (obj.email ? obj.email.split("@")[0] : "Хомяк"));
     }
   });
@@ -102,41 +107,43 @@ function generateRandomFleet() {
 }
 
 export function listenBattles() {
-  if (state.battlesUnsubscribe) state.battlesUnsubscribe();
-  state.battlesUnsubscribe = onValue(
+  const { currentUser } = getState();
+  if (!currentUser) return;
+  if (battlesUnsubscribe) {
+    battlesUnsubscribe();
+    battlesUnsubscribe = null;
+  }
+  battlesUnsubscribe = onValue(
     ref(db, "battles"),
     (snap) => {
+      const me = getState().currentUser;
+      if (!me) return;
       const raw = snap.val() || {};
       const mine = {};
       Object.entries(raw).forEach(([id, b]) => {
-        if (
-          b &&
-          (b.p1 === state.currentUser.uid ||
-            b.p2 === state.currentUser.uid ||
-            id.includes(state.currentUser.uid))
-        ) {
+        if (b && (b.p1 === me.uid || b.p2 === me.uid || id.includes(me.uid))) {
           mine[id] = b;
         }
       });
-      state.allBattles = mine;
+      allBattles = mine;
 
-      if (state.currentBattleId && !state.allBattles[state.currentBattleId]) {
-        state.currentBattleId = null;
+      if (currentBattleId && !allBattles[currentBattleId]) {
+        currentBattleId = null;
       }
-      if (!state.currentBattleId) {
-        const activeEntry = Object.entries(state.allBattles).find(
+      if (!currentBattleId) {
+        const activeEntry = Object.entries(allBattles).find(
           ([, b]) =>
             b.status === "placing" ||
             b.status === "playing" ||
-            (b.status === "pending" && b.challenger === state.currentUser.uid)
+            (b.status === "pending" && b.challenger === me.uid)
         );
         if (activeEntry) {
-          state.currentBattleId = activeEntry[0];
+          currentBattleId = activeEntry[0];
         }
       }
 
       renderBattleshipUI();
-      renderMessagesList();
+      rerenderMessages();
     },
     (err) => {
       showDbWarning("Нет доступа к ветке battles в Firebase Rules: " + err.message);
@@ -144,15 +151,26 @@ export function listenBattles() {
   );
 }
 
+function cleanupBattlesOnLogout() {
+  if (battlesUnsubscribe) {
+    battlesUnsubscribe();
+    battlesUnsubscribe = null;
+  }
+  allBattles = {};
+  currentBattleId = null;
+  draftFleet = [];
+}
+
 async function acceptBattleInvite(battleId) {
-  if (!state.currentUser) return;
+  const { currentUser } = getState();
+  if (!currentUser) return;
   try {
     await update(ref(db, `battles/${battleId}`), {
       status: "placing",
       updatedAt: Date.now()
     });
-    state.currentBattleId = battleId;
-    state.draftFleet = generateRandomFleet();
+    currentBattleId = battleId;
+    draftFleet = generateRandomFleet();
     document.body.classList.remove("mobile-chat-open");
     switchSidebarTab("other");
   } catch (err) {
@@ -161,10 +179,11 @@ async function acceptBattleInvite(battleId) {
 }
 
 export function buildChatBattleCard(battleId, isOwn) {
+  const { currentUser } = getState();
   const card = document.createElement("div");
   card.className = "battle-chat-card";
 
-  const battle = state.allBattles[battleId];
+  const battle = allBattles[battleId];
   const title = document.createElement("div");
   title.className = "battle-chat-title";
   title.textContent = "🚢 Вызов в Морской бой";
@@ -176,14 +195,14 @@ export function buildChatBattleCard(battleId, isOwn) {
   const actions = document.createElement("div");
   actions.className = "battle-chat-btns";
 
-  if (!battle) {
+  if (!battle || !currentUser) {
     desc.textContent = "Вызов отменён или партия завершена.";
     card.appendChild(desc);
     return card;
   }
 
   if (battle.status === "pending") {
-    if (isOwn || battle.challenger === state.currentUser.uid) {
+    if (isOwn || battle.challenger === currentUser.uid) {
       desc.textContent = "Ожидаем подтверждения от соперника...";
       const cancelBtn = document.createElement("button");
       cancelBtn.className = "btn-secondary";
@@ -223,13 +242,13 @@ export function buildChatBattleCard(battleId, isOwn) {
     openBtn.style.fontSize = "12px";
     openBtn.textContent = "🎯 Открыть поле боя";
     openBtn.addEventListener("click", () => {
-      state.currentBattleId = battleId;
+      currentBattleId = battleId;
       document.body.classList.remove("mobile-chat-open");
       switchSidebarTab("other");
     });
     actions.appendChild(openBtn);
   } else if (battle.status === "finished") {
-    const won = battle.winner === state.currentUser.uid;
+    const won = battle.winner === currentUser.uid;
     desc.textContent = won ? "🏆 Вы победили в этой партии!" : "💥 Партия завершена.";
   }
 
@@ -242,32 +261,33 @@ export function buildChatBattleCard(battleId, isOwn) {
 
 if (bsChallengeBtn) {
   bsChallengeBtn.addEventListener("click", async () => {
+    const { currentUser, allUsers } = getState();
     const peerUid = bsPeerSelect.value;
-    if (!peerUid || !state.currentUser) return;
+    if (!peerUid || !currentUser) return;
 
-    const battleId = getDmId(state.currentUser.uid, peerUid);
+    const battleId = getDmId(currentUser.uid, peerUid);
     const myNick =
-      state.currentUser.displayName ||
-      (state.currentUser.email ? state.currentUser.email.split("@")[0] : "Хомяк");
-    const peerProfile = state.allUsers[peerUid] || {};
+      currentUser.displayName ||
+      (currentUser.email ? currentUser.email.split("@")[0] : "Хомяк");
+    const peerProfile = allUsers[peerUid] || {};
     const peerNick =
       peerProfile.nick || bsPeerSelect.options[bsPeerSelect.selectedIndex]?.text || "Собеседник";
 
     try {
       await set(ref(db, `battles/${battleId}`), {
         battleId,
-        p1: state.currentUser.uid,
+        p1: currentUser.uid,
         p2: peerUid,
         p1Nick: myNick,
         p2Nick: peerNick,
-        challenger: state.currentUser.uid,
+        challenger: currentUser.uid,
         status: "pending",
-        turn: state.currentUser.uid,
+        turn: currentUser.uid,
         boards: {},
         updatedAt: Date.now()
       });
 
-      await set(ref(db, `userDms/${state.currentUser.uid}/${battleId}`), {
+      await set(ref(db, `userDms/${currentUser.uid}/${battleId}`), {
         dmId: battleId,
         peerUid,
         peerNick,
@@ -275,13 +295,13 @@ if (bsChallengeBtn) {
       });
       await set(ref(db, `userDms/${peerUid}/${battleId}`), {
         dmId: battleId,
-        peerUid: state.currentUser.uid,
+        peerUid: currentUser.uid,
         peerNick: myNick,
         updatedAt: Date.now()
       });
 
       await push(ref(db, `dms/${battleId}/messages`), {
-        uid: state.currentUser.uid,
+        uid: currentUser.uid,
         author: myNick,
         text: "🚢 Вызов в Морской бой!",
         battleInvite: true,
@@ -289,8 +309,8 @@ if (bsChallengeBtn) {
         ts: Date.now()
       });
 
-      state.currentBattleId = battleId;
-      state.draftFleet = generateRandomFleet();
+      currentBattleId = battleId;
+      draftFleet = generateRandomFleet();
       renderBattleshipUI();
     } catch (err) {
       showDbWarning("Ошибка создания вызова: " + err.message);
@@ -299,39 +319,40 @@ if (bsChallengeBtn) {
 }
 
 document.getElementById("bs-cancel-btn")?.addEventListener("click", async () => {
-  if (!state.currentBattleId) return;
-  const id = state.currentBattleId;
-  state.currentBattleId = null;
+  if (!currentBattleId) return;
+  const id = currentBattleId;
+  currentBattleId = null;
   await remove(ref(db, `battles/${id}`));
 });
 
 document.getElementById("bs-random-btn")?.addEventListener("click", () => {
-  state.draftFleet = generateRandomFleet();
+  draftFleet = generateRandomFleet();
   renderSetupGrid();
 });
 
 document.getElementById("bs-ready-btn")?.addEventListener("click", async () => {
-  if (!state.currentBattleId || !state.currentUser) return;
-  const battle = state.allBattles[state.currentBattleId];
+  const { currentUser } = getState();
+  if (!currentBattleId || !currentUser) return;
+  const battle = allBattles[currentBattleId];
   if (!battle) return;
 
-  if (!state.draftFleet || state.draftFleet.length === 0) {
-    state.draftFleet = generateRandomFleet();
+  if (!draftFleet || draftFleet.length === 0) {
+    draftFleet = generateRandomFleet();
   }
 
-  const peerUid = battle.p1 === state.currentUser.uid ? battle.p2 : battle.p1;
+  const peerUid = battle.p1 === currentUser.uid ? battle.p2 : battle.p1;
   const myBoard = {
     ready: true,
-    ships: state.draftFleet,
+    ships: draftFleet,
     hits: [],
     misses: []
   };
 
   try {
-    await update(ref(db, `battles/${state.currentBattleId}/boards/${state.currentUser.uid}`), myBoard);
+    await update(ref(db, `battles/${currentBattleId}/boards/${currentUser.uid}`), myBoard);
     const peerReady = battle.boards && battle.boards[peerUid] && battle.boards[peerUid].ready;
     if (peerReady) {
-      await update(ref(db, `battles/${state.currentBattleId}`), {
+      await update(ref(db, `battles/${currentBattleId}`), {
         status: "playing",
         turn: battle.challenger || battle.p1
       });
@@ -342,9 +363,9 @@ document.getElementById("bs-ready-btn")?.addEventListener("click", async () => {
 });
 
 document.getElementById("bs-leave-btn")?.addEventListener("click", async () => {
-  if (!state.currentBattleId) return;
-  const id = state.currentBattleId;
-  state.currentBattleId = null;
+  if (!currentBattleId) return;
+  const id = currentBattleId;
+  currentBattleId = null;
   await remove(ref(db, `battles/${id}`));
   renderBattleshipUI();
 });
@@ -354,7 +375,7 @@ function renderSetupGrid() {
   if (!gridEl) return;
   gridEl.innerHTML = "";
   const shipCells = new Set();
-  state.draftFleet.forEach((s) => s.cells.forEach((c) => shipCells.add(c)));
+  draftFleet.forEach((s) => s.cells.forEach((c) => shipCells.add(c)));
 
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 10; c++) {
@@ -367,11 +388,12 @@ function renderSetupGrid() {
 }
 
 async function handleEnemyShot(r, c) {
-  if (!state.currentBattleId || !state.currentUser) return;
-  const battle = state.allBattles[state.currentBattleId];
-  if (!battle || battle.status !== "playing" || battle.turn !== state.currentUser.uid) return;
+  const { currentUser } = getState();
+  if (!currentBattleId || !currentUser) return;
+  const battle = allBattles[currentBattleId];
+  if (!battle || battle.status !== "playing" || battle.turn !== currentUser.uid) return;
 
-  const peerUid = battle.p1 === state.currentUser.uid ? battle.p2 : battle.p1;
+  const peerUid = battle.p1 === currentUser.uid ? battle.p2 : battle.p1;
   const enemyBoard = (battle.boards && battle.boards[peerUid]) || {};
   const hits = new Set(enemyBoard.hits || []);
   const misses = new Set(enemyBoard.misses || []);
@@ -398,7 +420,7 @@ async function handleEnemyShot(r, c) {
 
   if (hitShip) {
     hits.add(key);
-    nextTurn = state.currentUser.uid;
+    nextTurn = currentUser.uid;
     if (hitShip.cells.every((cellKey) => hits.has(cellKey))) {
       hitShip.sunk = true;
       hitShip.cells.forEach((cellKey) => {
@@ -417,20 +439,20 @@ async function handleEnemyShot(r, c) {
     }
     if (ships.every((s) => s.sunk)) {
       newStatus = "finished";
-      winner = state.currentUser.uid;
+      winner = currentUser.uid;
     }
   } else {
     misses.add(key);
   }
 
   const updates = {};
-  updates[`battles/${state.currentBattleId}/boards/${peerUid}/hits`] = Array.from(hits);
-  updates[`battles/${state.currentBattleId}/boards/${peerUid}/misses`] = Array.from(misses);
-  updates[`battles/${state.currentBattleId}/boards/${peerUid}/ships`] = ships;
-  updates[`battles/${state.currentBattleId}/turn`] = nextTurn;
-  updates[`battles/${state.currentBattleId}/status`] = newStatus;
+  updates[`battles/${currentBattleId}/boards/${peerUid}/hits`] = Array.from(hits);
+  updates[`battles/${currentBattleId}/boards/${peerUid}/misses`] = Array.from(misses);
+  updates[`battles/${currentBattleId}/boards/${peerUid}/ships`] = ships;
+  updates[`battles/${currentBattleId}/turn`] = nextTurn;
+  updates[`battles/${currentBattleId}/status`] = newStatus;
   if (winner) {
-    updates[`battles/${state.currentBattleId}/winner`] = winner;
+    updates[`battles/${currentBattleId}/winner`] = winner;
   }
 
   try {
@@ -441,19 +463,20 @@ async function handleEnemyShot(r, c) {
 }
 
 export function renderBattleshipUI() {
+  const { currentUser } = getState();
   const lobbyEl = document.getElementById("bs-lobby");
   const waitingEl = document.getElementById("bs-waiting");
   const setupEl = document.getElementById("bs-setup");
   const playEl = document.getElementById("bs-play");
   const leaveBtn = document.getElementById("bs-leave-btn");
-  if (!lobbyEl || !state.currentUser) return;
+  if (!lobbyEl || !currentUser) return;
 
   lobbyEl.classList.add("hidden");
   waitingEl.classList.add("hidden");
   setupEl.classList.add("hidden");
   playEl.classList.add("hidden");
 
-  const battle = state.currentBattleId ? state.allBattles[state.currentBattleId] : null;
+  const battle = currentBattleId ? allBattles[currentBattleId] : null;
   if (leaveBtn) {
     leaveBtn.classList.toggle("hidden", !battle);
   }
@@ -464,11 +487,11 @@ export function renderBattleshipUI() {
     return;
   }
 
-  const peerUid = battle.p1 === state.currentUser.uid ? battle.p2 : battle.p1;
-  const peerNick = battle.p1 === state.currentUser.uid ? battle.p2Nick : battle.p1Nick;
+  const peerUid = battle.p1 === currentUser.uid ? battle.p2 : battle.p1;
+  const peerNick = battle.p1 === currentUser.uid ? battle.p2Nick : battle.p1Nick;
 
   if (battle.status === "pending") {
-    if (battle.challenger === state.currentUser.uid) {
+    if (battle.challenger === currentUser.uid) {
       waitingEl.classList.remove("hidden");
       const waitText = document.getElementById("bs-waiting-text");
       if (waitText) {
@@ -483,11 +506,11 @@ export function renderBattleshipUI() {
 
   if (battle.status === "placing") {
     setupEl.classList.remove("hidden");
-    if (!state.draftFleet || state.draftFleet.length === 0) {
-      state.draftFleet = generateRandomFleet();
+    if (!draftFleet || draftFleet.length === 0) {
+      draftFleet = generateRandomFleet();
     }
     renderSetupGrid();
-    const myBoard = battle.boards && battle.boards[state.currentUser.uid];
+    const myBoard = battle.boards && battle.boards[currentUser.uid];
     const readyBtn = document.getElementById("bs-ready-btn");
     const randomBtn = document.getElementById("bs-random-btn");
     const setupStatus = document.getElementById("bs-setup-status");
@@ -506,12 +529,12 @@ export function renderBattleshipUI() {
   if (battle.status === "playing" || battle.status === "finished") {
     playEl.classList.remove("hidden");
     const banner = document.getElementById("bs-turn-banner");
-    const isMyTurn = battle.status === "playing" && battle.turn === state.currentUser.uid;
+    const isMyTurn = battle.status === "playing" && battle.turn === currentUser.uid;
 
     if (banner) {
       banner.classList.remove("my-turn", "win");
       if (battle.status === "finished") {
-        const won = battle.winner === state.currentUser.uid;
+        const won = battle.winner === currentUser.uid;
         banner.textContent = won
           ? "🏆 Победа! Флот соперника потоплен!"
           : "💥 Поражение! Ваш флот уничтожен.";
@@ -524,7 +547,7 @@ export function renderBattleshipUI() {
       }
     }
 
-    const myBoard = (battle.boards && battle.boards[state.currentUser.uid]) || {};
+    const myBoard = (battle.boards && battle.boards[currentUser.uid]) || {};
     const enemyBoard = (battle.boards && battle.boards[peerUid]) || {};
 
     const enemyGrid = document.getElementById("bs-enemy-grid");
@@ -577,11 +600,12 @@ export function renderBattleshipUI() {
 }
 
 function renderLobbyInvites() {
-  if (!bsInvitesList || !state.currentUser) return;
+  const { currentUser } = getState();
+  if (!bsInvitesList || !currentUser) return;
   bsInvitesList.innerHTML = "";
 
-  const incoming = Object.entries(state.allBattles).filter(
-    ([, b]) => b && b.status === "pending" && b.challenger !== state.currentUser.uid
+  const incoming = Object.entries(allBattles).filter(
+    ([, b]) => b && b.status === "pending" && b.challenger !== currentUser.uid
   );
 
   incoming.forEach(([id, b]) => {
@@ -893,9 +917,15 @@ function stepFruitGame(timestamp) {
 }
 
 registerGamesHooks({
-  listenBattles,
-  updateBattlePeerSelect,
-  renderBattleshipUI,
-  buildChatBattleCard,
-  startFruitGame
+  onLogin: () => {
+    listenBattles();
+    updateBattlePeerSelect();
+  },
+  onLogout: cleanupBattlesOnLogout,
+  onOpenOtherTab: () => {
+    startFruitGame();
+    renderBattleshipUI();
+  },
+  onUsersOrDmsUpdated: updateBattlePeerSelect,
+  buildChatBattleCard
 });
